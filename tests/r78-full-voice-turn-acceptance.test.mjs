@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile,lstat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -179,5 +179,29 @@ test('R78 Runtime Gate 可记录真实同轮 Full Voice Turn，但仍不把它�
   ],{encoding:'utf8',timeout:12000});
   assert.equal(bad.status,1,bad.stderr);
   assert.equal(JSON.parse(bad.stdout).full_voice_turn,'invalid');
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('R82 真实链失败时先删除本轮临时音频，再发布失败报告',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'alex-r82-cleanup-'));
+ let workspace=null,seedPcm=null;
+ try{
+  const reportPath=join(dir,'report.json');
+  await assert.rejects(runFullVoiceTurnAcceptance({
+   env:env(),reportPath,fetchFns:fetches(),
+   physicalLoop:async args=>{
+    workspace=args.workspace;seedPcm=args.pcm;
+    await writeFile(join(workspace,'failure-test.pcm'),args.pcm);
+    throw Error('FULL_VOICE_CAPTURE_FAILED');
+   }
+  }),/FULL_VOICE_CAPTURE_FAILED/);
+  assert.ok(workspace);
+  await assert.rejects(lstat(workspace),{code:'ENOENT'});
+  assert.ok(seedPcm.every(value=>value===0));
+  const report=JSON.parse(await readFile(reportPath,'utf8'));
+  assert.equal(report.status,'failed');
+  assert.equal(report.errorCode,'FULL_VOICE_CAPTURE_FAILED');
+  assert.equal(report.temporaryAudioDeleted,true);
+  assert.equal(report.releaseApproved,false);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
