@@ -7,6 +7,7 @@ import {voiceSoakDigest} from './voice-runtime-soak-aggregate.mjs';
 
 export const VOICE_SOAK_CHECKPOINT_SCHEMA='alex.dev/voice-runtime-soak-checkpoint/v1';
 const SHA=/^[0-9a-f]{40}$/;
+const HASH=/^[0-9a-f]{64}$/;
 const fail=code=>{throw Error(code);};
 async function atomicWrite(path,value){
  await mkdir(dirname(path),{recursive:true,mode:0o700});
@@ -37,7 +38,7 @@ export function verifyVoiceSoakCheckpoint(value){
  for(const s of value.segments){
   if(!s||typeof s.runId!=='string'||!/^[1-9][0-9]{0,19}$/.test(s.runId)||
    !Number.isInteger(s.attempt)||s.attempt<1||s.commitSha!==value.commitSha||
-   !Number.isFinite(s.hours)||s.hours<=0||s.hours>4||!SHA.test(s.reportDigestSha256??'')||
+   !Number.isFinite(s.hours)||s.hours<=0||s.hours>4||!HASH.test(s.reportDigestSha256??'')||
    !s.turns||!Number.isInteger(s.turns.started)||s.turns.started<1||
    !Number.isInteger(s.turns.completed)||s.turns.completed<0||
    !Number.isInteger(s.turns.failed)||s.turns.failed<0||
