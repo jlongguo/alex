@@ -10,9 +10,9 @@ function adapter({fault='CHAT_PROVIDER_HTTP_503',healthy=true,events=[]}={}){
   async cleanup(){events.push('cleanup');}
  };
 }
-test('R81 只公开四种明确故障场景并在健康 turn 后清理',async()=>{
+test('R81 只公开明确故障场景并在健康 turn 后清理',async()=>{
  assert.deepEqual(listVoiceFaultDrills().map(x=>x.id),
-  ['provider-503','provider-timeout','capture-device-unavailable','playback-device-unavailable']);
+  ['provider-503','provider-timeout','asr-503','tts-503','tts-malformed-pcm','capture-device-unavailable','playback-device-unavailable']);
  const events=[];const result=await runVoiceFaultDrill({scenarioId:'provider-503',adapter:adapter({events}),env});
  assert.equal(result.status,'passed');assert.equal(result.recovered,true);
  assert.deepEqual(events,['prepare','inject','observe','recover','healthy','cleanup']);
@@ -44,4 +44,11 @@ test('R81 超时会 abort 当前 adapter operation 并执行 cleanup',async()=>{
   now:()=>0}),/VOICE_FAULT_DRILL_INJECT_TIMEOUT/);
  assert.equal(injectedSignal.aborted,true);
  assert.equal(cleaned,true);
+});
+
+test('R82 prepare 部分失败也要执行 cleanup',async()=>{
+ const events=[];const a=adapter({events});
+ a.prepare=async()=>{events.push('prepare');throw Error('PREPARE_FAILED');};
+ await assert.rejects(runVoiceFaultDrill({scenarioId:'provider-503',adapter:a,env}),/PREPARE_FAILED/);
+ assert.deepEqual(events,['prepare','cleanup']);
 });

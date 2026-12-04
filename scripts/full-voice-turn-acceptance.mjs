@@ -3,8 +3,8 @@
 // Provider PCM seed → ALSA 扬声器 → ALSA 麦克风 → ASR → streamed LLM → PCM TTS → ALSA 扬声器 → 麦克风回采。
 // 报告只保存阶段/时延/长度/设备指纹，不保存原始音频、转录文本、回复文本或凭据。
 import {createHash,randomUUID} from 'node:crypto';
-import {spawn,spawnSync} from 'node:child_process';
-import {once} from 'node:events';
+import {spawnSync} from 'node:child_process';
+import {startManagedAudioChild} from './managed-audio-child.mjs';
 import {mkdtemp,mkdir,readFile,rename,rm,writeFile,lstat,unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
@@ -70,17 +70,6 @@ function commandAvailable(name){
  const result=spawnSync(name,['--version'],{encoding:'utf8',timeout:3000});
  return result.status===0||result.status===1;
 }
-async function waitChild(child,label,timeoutMs){
- const result=await Promise.race([
-  once(child,'exit').then(([code,signal])=>({code,signal})),
-  delay(timeoutMs).then(()=>({timeout:true}))
- ]);
- if(result.timeout){
-  child.kill('SIGTERM');await delay(250);if(child.exitCode===null)child.kill('SIGKILL');
-  fail('FULL_VOICE_'+label+'_TIMEOUT');
- }
- if(result.code!==0)fail('FULL_VOICE_'+label+'_FAILED');
-}
 function encodePcmWav(pcm,sampleRate=SPEECH_PCM_RATE){
  if(!Buffer.isBuffer(pcm)||pcm.length<2||pcm.length%2)fail('FULL_VOICE_PCM_INVALID');
  const out=Buffer.alloc(44+pcm.length);
@@ -127,24 +116,31 @@ function analyzeWav(bytes){
 async function realPhysicalLoop({pcm,captureDevice,playbackDevice,workspace,label}){
  const rawPath=join(workspace,label+'.pcm'),capturePath=join(workspace,label+'.wav');
  await writeFile(rawPath,pcm,{mode:0o600});
- let capture=spawn('arecord',[
-  '-q','-D',captureDevice,'-f','S16_LE','-c','1','-r',String(SPEECH_PCM_RATE),
-  '-d','5',capturePath
- ],{stdio:['ignore','ignore','pipe']});
+ // 覆盖实际 PCM 播放长度及启动余量，避免固定五秒录音截断长回复。
+ const seconds=Math.max(5,Math.ceil(pcm.length/(SPEECH_PCM_RATE*2))+2);
+ const timeoutMs=(seconds+5)*1000;
+ const capture=startManagedAudioChild('arecord',[
+  '-q','-D',captureDevice,'-t','wav','-f','S16_LE','-c','1','-r',String(SPEECH_PCM_RATE),
+  '-d',String(seconds),capturePath
+ ],{label:'CAPTURE'});
+ let playback=null;
  try{
   await delay(450);
-  if(capture.exitCode!==null)fail('FULL_VOICE_CAPTURE_START_FAILED');
-  const playback=spawn('aplay',[
-   '-q','-D',playbackDevice,'-f','S16_LE','-c','1','-r',String(SPEECH_PCM_RATE),rawPath
-  ],{stdio:['ignore','ignore','pipe']});
-  await waitChild(playback,'PLAYBACK',10000);
-  await waitChild(capture,'CAPTURE',10000);capture=null;
+  if(capture.exited())fail('FULL_VOICE_CAPTURE_START_FAILED');
+  playback=startManagedAudioChild('aplay',[
+   '-q','-D',playbackDevice,'-t','raw','-f','S16_LE','-c','1','-r',String(SPEECH_PCM_RATE),rawPath
+  ],{label:'PLAYBACK'});
+  await playback.wait(timeoutMs);
+  await capture.wait(timeoutMs);
   const wav=await readFile(capturePath);
   const analysis=analyzeWav(wav);
   if(!analysis.audible)fail('FULL_VOICE_PHYSICAL_AUDIO_NOT_DETECTED');
   return {wav,analysis};
  }finally{
-  if(capture&&capture.exitCode===null){capture.kill('SIGTERM');await delay(100);}
+  // 两个子进程都必须回收，即使其中一个清理失败也不能跳过另一个。
+  const results=await Promise.allSettled([capture.stop(),playback?.stop()]);
+  const failure=results.find(result=>result.status==='rejected');
+  if(failure)throw failure.reason;
  }
 }
 

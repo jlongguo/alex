@@ -3,6 +3,9 @@ export const VOICE_FAULT_DRILL_SCHEMA='alex.dev/voice-fault-drill/v1';
 const SCENARIOS=Object.freeze({
  'provider-503':{expectedFaultCode:'CHAT_PROVIDER_HTTP_503',recoveryDeadlineMs:30000},
  'provider-timeout':{expectedFaultCode:'CHAT_PROVIDER_UNAVAILABLE',recoveryDeadlineMs:45000},
+ 'asr-503':{expectedFaultCode:'AUDIO_PROVIDER_HTTP_503',recoveryDeadlineMs:30000},
+ 'tts-503':{expectedFaultCode:'SPEECH_PROVIDER_HTTP_503',recoveryDeadlineMs:30000},
+ 'tts-malformed-pcm':{expectedFaultCode:'SPEECH_PROVIDER_INVALID_PCM',recoveryDeadlineMs:30000},
  'capture-device-unavailable':{expectedFaultCode:'FULL_VOICE_CAPTURE_FAILED',recoveryDeadlineMs:15000},
  'playback-device-unavailable':{expectedFaultCode:'FULL_VOICE_PLAYBACK_FAILED',recoveryDeadlineMs:15000}
 });
@@ -28,17 +31,18 @@ function validateContext(env){
 }
 export function listVoiceFaultDrills(){return Object.entries(SCENARIOS).map(([id,v])=>({id,...v}));}
 export async function runVoiceFaultDrill({scenarioId,adapter,env=process.env,now=()=>Date.now(),sleepFn=sleep}={}){
- const spec=SCENARIOS[scenarioId];if(!spec)fail('VOICE_FAULT_DRILL_SCENARIO_INVALID');
+ const spec=Object.hasOwn(SCENARIOS,scenarioId)?SCENARIOS[scenarioId]:null;if(!spec)fail('VOICE_FAULT_DRILL_SCENARIO_INVALID');
  if(!adapter||typeof adapter.prepare!=='function'||typeof adapter.inject!=='function'||
   typeof adapter.observeFault!=='function'||typeof adapter.recover!=='function'||
   typeof adapter.verifyHealthyTurn!=='function'||typeof adapter.cleanup!=='function')
   fail('VOICE_FAULT_DRILL_ADAPTER_INVALID');
  const testMode=env.ALEX_VOICE_FAULT_DRILL_TEST_MODE==='1';
  const context=testMode?{runId:'test',commitSha:'0'.repeat(40),job:'test'}:validateContext(env);
- const startedAt=now(),events=[];let prepared=false,injected=false,recovered=false;
+ const startedAt=now(),events=[];let prepareStarted=false,injected=false,recovered=false;
  let observedFault=null,healthyTurn=false,cleanupError=null;
  try{
-  await bounded(signal=>adapter.prepare({scenarioId,signal}),10000,'VOICE_FAULT_DRILL_PREPARE_TIMEOUT');prepared=true;
+  prepareStarted=true;
+  await bounded(signal=>adapter.prepare({scenarioId,signal}),10000,'VOICE_FAULT_DRILL_PREPARE_TIMEOUT');
   await bounded(signal=>adapter.inject({scenarioId,signal}),10000,'VOICE_FAULT_DRILL_INJECT_TIMEOUT');injected=true;
   observedFault=await bounded(signal=>adapter.observeFault({scenarioId,expectedFaultCode:spec.expectedFaultCode,signal}),
    15000,'VOICE_FAULT_DRILL_OBSERVE_TIMEOUT');
@@ -54,7 +58,7 @@ export async function runVoiceFaultDrill({scenarioId,adapter,env=process.env,now
    recovered,healthyTurn,elapsedMs:Math.max(0,now()-startedAt),events,
    privacy:{rawAudioStored:false,transcriptStored:false,responseTextStored:false,credentialsStored:false}};
  }finally{
-  if(prepared){
+  if(prepareStarted){
    try{await bounded(signal=>adapter.cleanup({scenarioId,injected,recovered,signal}),10000,'VOICE_FAULT_DRILL_CLEANUP_TIMEOUT');}
    catch(error){cleanupError=error;}
   }
