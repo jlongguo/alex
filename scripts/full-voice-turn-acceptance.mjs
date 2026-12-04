@@ -216,9 +216,10 @@ export async function runFullVoiceTurnAcceptance({
   checks:[],stages:{},latency:{},
   privacy:{rawAudioStored:false,transcriptStored:false,responseTextStored:false,
    deviceIdentifiersStored:false,credentialsStored:false},
-  temporaryAudioDeleted:true,releaseApproved:false,physicalSafetyCertified:false
+  temporaryAudioDeleted:false,releaseApproved:false,physicalSafetyCertified:false
  };
  let workspace=null;
+ const audioBuffers=[];
  try{
   const cfg=providerConfig(env);
   const audio=new CompatibleAudioProvider({
@@ -240,6 +241,7 @@ export async function runFullVoiceTurnAcceptance({
 
   let started=now();
   const seed=await collectPcm(speech,FULL_VOICE_SEED_TEXT,{now});
+  audioBuffers.push(seed.pcm);
   report.stages.seed_tts={status:'pass',pcmBytes:seed.bytes,frames:seed.frames};
   report.latency.seedTtsFirstPcmMs=seed.firstPcmMs;
   report.latency.seedTtsCompleteMs=elapsed(now,started);
@@ -249,6 +251,7 @@ export async function runFullVoiceTurnAcceptance({
   const inputLoop=await loop({
    pcm:seed.pcm,captureDevice,playbackDevice,workspace,label:'input-loop'
   });
+  audioBuffers.push(inputLoop.wav);
   report.stages.physical_input={
    status:'pass',captureDurationMs:inputLoop.analysis.durationMs,
    rms:inputLoop.analysis.rms,peak:inputLoop.analysis.peak
@@ -282,6 +285,7 @@ export async function runFullVoiceTurnAcceptance({
 
   started=now();
   const spoken=await collectPcm(speech,reply,{now});
+  audioBuffers.push(spoken.pcm);
   report.stages.reply_tts={status:'pass',pcmBytes:spoken.bytes,frames:spoken.frames};
   report.latency.ttsFirstPcmMs=spoken.firstPcmMs;
   report.latency.ttsCompleteMs=elapsed(now,started);
@@ -291,6 +295,7 @@ export async function runFullVoiceTurnAcceptance({
   const outputLoop=await loop({
    pcm:spoken.pcm,captureDevice,playbackDevice,workspace,label:'output-loop'
   });
+  audioBuffers.push(outputLoop.wav);
   report.stages.physical_output={
    status:'pass',captureDurationMs:outputLoop.analysis.durationMs,
    rms:outputLoop.analysis.rms,peak:outputLoop.analysis.peak
@@ -300,19 +305,23 @@ export async function runFullVoiceTurnAcceptance({
 
   report.latency.totalTurnMs=elapsed(now,turnStarted);
   report.status='passed';
-  const base=structuredClone(report);
-  report.evidenceDigestSha256=digest(base);
-  await atomicWrite(resolve(reportPath),report);
-  seed.pcm.fill(0);spoken.pcm.fill(0);
-  return structuredClone(report);
  }catch(error){
   report.status='failed';report.errorCode=safeError(error);
-  const base=structuredClone(report);report.evidenceDigestSha256=digest(base);
-  await atomicWrite(resolve(reportPath),report);
-  throw Object.assign(Error(report.errorCode),{report:structuredClone(report)});
  }finally{
-  if(workspace)await rm(workspace,{recursive:true,force:true});
+  // 成功证据必须晚于临时录音清理；异常路径也清理本次持有的音频 Buffer。
+  for(const bytes of audioBuffers)if(bytes instanceof Uint8Array)bytes.fill(0);
+  try{
+   if(workspace)await rm(workspace,{recursive:true,force:true});
+   report.temporaryAudioDeleted=true;
+  }catch{
+   report.status='failed';report.errorCode='FULL_VOICE_TEMP_AUDIO_CLEANUP_FAILED';
+  }
  }
+ const base=structuredClone(report);
+ report.evidenceDigestSha256=digest(base);
+ await atomicWrite(resolve(reportPath),report);
+ if(report.status!=='passed')throw Object.assign(Error(report.errorCode),{report:structuredClone(report)});
+ return structuredClone(report);
 }
 
 export function verifyFullVoiceTurnReport(report,{expectedRunId=null,expectedCommit=null}={}){
