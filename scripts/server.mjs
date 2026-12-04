@@ -1582,7 +1582,11 @@ server.on('error',async err=>{
  // 监听失败后已有后台计时器仍可能运行，仅设置退出码无法终止进程。
  process.exit(1);
 });
-server.listen(port,host,()=>console.log(`Home Agent OS ready → http://${host}:${port}`));
+server.listen(port,host,()=>{
+ // PORT=0 由系统分配端口；启动日志必须反映当前实例实际监听地址。
+ const address=server.address();
+ console.log(`Home Agent OS ready → http://${host}:${address.port}`);
+});
 function shutdown(){
   voiceTurns?.eraseScope('all');
   speechPlayback?.cancelChildren();speechPlayback?.cancel('parent');
