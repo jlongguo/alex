@@ -43,15 +43,22 @@ const envFor=(dir,port)=>({
 });
 async function start(env){
  const child=spawn(process.execPath,['scripts/server.mjs'],{
-  cwd,env:{...process.env,...env},stdio:['ignore','ignore','pipe']
+  cwd,env:{...process.env,...env,HOST:'127.0.0.1',PORT:'0'},stdio:['ignore','pipe','pipe']
  });
  let stderr='';
  child.stderr.setEncoding('utf8');
  child.stderr.on('data',chunk=>{if(stderr.length<3000)stderr+=chunk.slice(0,3000);});
- const base='http://127.0.0.1:'+env.PORT;
+ // 只接受当前子进程宣布的实际监听地址，避免误连接其他测试实例。
+ let stdout='',base=null;
+ child.stdout.setEncoding('utf8');
+ child.stdout.on('data',chunk=>{
+  stdout=(stdout+chunk).slice(-4096);
+  const match=stdout.match(/Home Agent OS ready → (http:\/\/127\.0\.0\.1:\d+)\r?\n/);
+  if(match)base=match[1];
+ });
  for(let i=0;i<160;i++){
   if(child.exitCode!==null)throw Error('R48_RESTORED_SERVER_EXIT:'+stderr);
-  try{if((await fetch(base+'/api/health')).ok)return {child,base};}catch{}
+  if(base){try{if((await fetch(base+'/api/health')).ok)return {child,base};}catch{}}
   await sleep(50);
  }
  child.kill('SIGTERM');throw Error('R48_SERVER_TIMEOUT:'+stderr);
