@@ -1,0 +1,116 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
+import {tmpdir} from 'node:os';
+import {setTimeout as sleep} from 'node:timers/promises';
+
+const cwd=resolve(import.meta.dirname,'..');
+const files={
+ STATE_FILE:'state.json',AUDIT_FILE:'audit.jsonl',MEMORY_FILE:'memory.json',
+ DEVICES_FILE:'devices.json',PROFILES_FILE:'profiles.json',
+ LEARNER_CREDENTIALS_FILE:'credentials.json',ALEX_LEARNER_PRIVACY_FILE:'privacy.json',
+ ALEX_LEARNING_PLANS_FILE:'learning-plans.json',GATEWAY_FILE:'gateway.json',
+ WORKFLOW_FILE:'workflows.json',PLAN_FILE:'plans.json',PROPOSAL_FILE:'proposals.json',
+ ALEX_CONVERSATION_FILE:'conversations.json',ALEX_SKILL_GOVERNANCE_FILE:'skill-governance.json',
+ ALEX_SKILL_TRUST_FILE:'skill-trust.json',ALEX_SKILL_PACKAGES_FILE:'skill-packages.json',
+ ALEX_SKILL_TRANSACTIONS_FILE:'skill-transactions.json',ALEX_SKILL_BATCH_WAL_FILE:'skill-batch-wal.json',
+ ALEX_RELEASE_APPROVAL_FILE:'release-approvals.json',ALEX_SERVER_LOCK_FILE:'server.lock'
+};
+const envFor=dir=>({
+ HOST:'127.0.0.1',PORT:'0',AUTH_MODE:'local',ALEX_PARENT_PASSWORD:'r83-isolated-test-parent',
+ ALEX_CHILD_PIN:'683683',AGENT_PROVIDER:'rules',ALEX_CHAT_PROVIDER:'offline',
+ ALEX_AUDIO_PROVIDER:'disabled',ALEX_REALTIME_PROVIDER:'disabled',ALEX_SPEECH_STREAM_PROVIDER:'disabled',
+ ALEX_CONVERSATION_PERSIST:'0',ALEX_SPEECH_PROVIDER_USAGE_FILE:'',
+ ALEX_SPEECH_PROVIDER_BILLING_FILE:'',ALEX_SPEECH_DELIVERY_LEDGER_FILE:'',
+ ...Object.fromEntries(Object.entries(files).map(([key,name])=>[key,join(dir,name)]))
+});
+async function stop(child){
+ if(!child||child.exitCode!==null||child.signalCode!==null)return;
+ const done=once(child,'exit');child.kill('SIGTERM');
+ const [code]=await done;assert.equal(code,0);
+}
+async function boot(env){
+ const child=spawn(process.execPath,['scripts/server.mjs'],{cwd,env:{...process.env,...env},
+  stdio:['ignore','pipe','pipe']});
+ let out='',err='',base=null,spawnError=null;
+ child.once('error',error=>{spawnError=error;});
+ child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
+ child.stdout.on('data',chunk=>{
+  out=(out+chunk).slice(-4096);
+  const match=out.match(/Home Agent OS ready → (http:\/\/127\.0\.0\.1:\d+)\r?\n/);
+  if(match)base=match[1];
+ });
+ child.stderr.on('data',chunk=>{err=(err+chunk).slice(-4096);});
+ try{
+  for(let i=0;i<160;i++){
+   if(spawnError)throw spawnError;
+   if(child.exitCode!==null||child.signalCode!==null)throw Error('R83_SERVER_EXIT:'+err);
+   if(base){
+    try{if((await fetch(base+'/api/health',{signal:AbortSignal.timeout(1000)})).ok)return {child,base};}
+    catch(error){if(!['TypeError','TimeoutError','AbortError'].includes(error.name))throw error;}
+   }
+   await sleep(50);
+  }
+  throw Error('R83_SERVER_START_TIMEOUT:'+err);
+ }catch(error){await stop(child);throw error;}
+}
+async function req(base,path,cookie,data){
+ const response=await fetch(base+path,{method:data===undefined?'GET':'POST',
+  headers:{...(cookie?{Cookie:cookie}:{}),...(data===undefined?{}:{'Content-Type':'application/json'})},
+  ...(data===undefined?{}:{body:JSON.stringify(data)}),signal:AbortSignal.timeout(5000)});
+ return {status:response.status,data:await response.json(),cookie:response.headers.get('set-cookie')?.split(';')[0]};
+}
+async function login(base,role,secret){
+ const response=await req(base,'/api/auth/login',null,{role,secret});
+ assert.equal(response.status,200);assert.ok(response.cookie);return response.cookie;
+}
+const action=(text,confirmedIntent,requestId='r83-http-0001')=>({text,confirmedIntent,requestId});
+
+test('R83 实际 HTTP：认证、预览、独立确认、取消、儿童急停及重启锁定',{timeout:60000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'alex-r83-http-')),env=envFor(dir);
+ let server=null;
+ try{
+  server=await boot(env);
+  const base=server.base,parent=await login(base,'parent',env.ALEX_PARENT_PASSWORD),
+   child=await login(base,'child',env.ALEX_CHILD_PIN);
+  const nav=action('去书桌','navigate:study_desk');
+  assert.equal((await req(base,'/api/voice-action/execute',null,nav)).status,401);
+  assert.equal((await req(base,'/api/voice-action/preview',child,{text:'去书桌'})).status,403);
+  assert.equal((await req(base,'/api/voice-action/execute',child,nav)).status,403);
+  assert.equal((await req(base,'/api/voice-action/execute',child,{...nav,actor:'parent'})).status,400);
+  const preview=await req(base,'/api/voice-action/preview',parent,{text:'去书桌'});
+  assert.equal(preview.status,200);assert.equal(preview.data.intent.key,'navigate:study_desk');
+  assert.equal((await req(base,'/api/state',parent)).data.tasks.length,0);
+  assert.equal((await req(base,'/api/voice-action/execute',parent,action('不要去书桌','navigate:study_desk'))).status,409);
+  assert.equal((await req(base,'/api/voice-action/execute',parent,action('去书桌','navigate:sofa'))).status,400);
+  const created=await req(base,'/api/voice-action/execute',parent,nav);
+  assert.equal(created.status,200);assert.equal(created.data.task.status,'running');
+  assert.equal(created.data.physicalActionVerified,false);
+  const id=created.data.task.id,path='/api/voice-action/status?taskId='+id;
+  assert.equal((await req(base,'/api/voice-action/execute',parent,nav)).data.task.id,id);
+  assert.equal((await req(base,path,child)).status,403);
+  assert.equal((await req(base,path,parent)).data.task.status,'running');
+  assert.equal((await req(base,'/api/tasks/cancel',parent,{taskId:id})).status,200);
+  assert.equal((await req(base,path,parent)).data.task.status,'cancelled');
+  const second=await req(base,'/api/voice-action/execute',parent,action('去客厅','navigate:sofa','r83-http-0002'));
+  assert.equal(second.status,200);
+  const stopped=await req(base,'/api/voice-action/execute',child,action('紧急停止','stop','r83-http-stop'));
+  assert.equal(stopped.status,200);assert.equal(stopped.data.emergencyStopped,true);
+  assert.equal((await req(base,'/api/voice-action/status?taskId='+second.data.task.id,parent)).data.task.status,'stopped');
+  assert.equal((await req(base,'/api/safety/reset',child,{})).status,409);
+  const audit=await readFile(env.AUDIT_FILE,'utf8');
+  assert.doesNotMatch(audit,/去书桌|去客厅|紧急停止/);
+  await stop(server.child);server=null;
+  server=await boot(env);
+  const restored=await login(server.base,'parent',env.ALEX_PARENT_PASSWORD);
+  const state=(await req(server.base,'/api/state',restored)).data;
+  assert.equal(state.robot.emergencyStopped,true);assert.equal(state.activeTaskId,null);
+  const third=action('去故事角','navigate:story_corner','r83-http-0003');
+  assert.equal((await req(server.base,'/api/voice-action/execute',restored,third)).status,409);
+  assert.equal((await req(server.base,'/api/safety/reset',restored,{})).status,200);
+  assert.equal((await req(server.base,'/api/voice-action/execute',restored,third)).status,200);
+ }finally{if(server)await stop(server.child);await rm(dir,{recursive:true,force:true});}
+});

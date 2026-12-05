@@ -3,7 +3,7 @@ let state=null,lastTask=null,busy=false,refreshInFlight=false;
 let companionActor=null,companionSessionId=null,companionBusy=false,companionProvider='offline';
 const learnerResume=window.AlexLearnerResume.createLearnerResumeState();
 let companionIdentityEpoch=0;
-let reviewedAction=null,reviewedTaskId=null,reviewedTaskStatus=null,reviewedActionBusy=false,reviewedPollBusy=false;
+let reviewedAction=null,reviewedTaskId=null,reviewedTaskStatus=null,reviewedActionBusy=false,reviewedPollBusy=false,reviewedUiEpoch=0;
 let curriculum=[],currentLearningPlans=[];
 let lastProviderBillingPoll=0,providerBillingBusy=false;
 const deniedVoice={voiceInputAllowed:false,voiceOutputAllowed:false,cloudTextAllowed:false};
@@ -151,7 +151,7 @@ function applySession(session){
  $('learner-journey-resume').disabled=true;
  if(companionActor!==companionIdentity) {
   companionIdentityEpoch++;
-  reviewedAction=null;reviewedTaskId=null;reviewedTaskStatus=null;
+  reviewedUiEpoch++;reviewedAction=null;reviewedTaskId=null;reviewedTaskStatus=null;
   reviewedStatus('尚未预览动作。');
   voiceBridge.interrupt('identity-changed');
   cloudAudioBridge.interrupt('identity-changed');
@@ -2081,20 +2081,22 @@ function reviewedStatus(message){
 }
 async function refreshReviewedRobotAction(){
  if(!reviewedTaskId||authorizedActor!=='parent'||reviewedPollBusy)return;
- const id=reviewedTaskId,epoch=companionIdentityEpoch;
+ const id=reviewedTaskId,epoch=reviewedUiEpoch;
  reviewedPollBusy=true;
  try{
   const response=await fetch('/api/voice-action/status?taskId='+encodeURIComponent(id),{cache:'no-store'});
   if(!response.ok)throw Error('ACTION_STATUS_UNAVAILABLE');
   const {task}=await response.json();
-  if(epoch!==companionIdentityEpoch||id!==reviewedTaskId)return;
+  if(epoch!==reviewedUiEpoch||id!==reviewedTaskId)return false;
   if(task.id!==id||task.physicalActionVerified!==false)throw Error('ACTION_STATUS_INVALID');
   reviewedTaskStatus=task;
   if(!reviewedAction)reviewedStatus(task.message);
+  return true;
  }catch{
-  if(epoch===companionIdentityEpoch&&id===reviewedTaskId){
+  if(epoch===reviewedUiEpoch&&id===reviewedTaskId){
    reviewedTaskStatus=null;reviewedStatus('动作状态暂无法核实；不代表已停止或已到达。');
   }
+  return false;
  }finally{reviewedPollBusy=false;updateReviewedRobotButtons();}
 }
 $('companion-text').addEventListener('input',()=>{
@@ -2104,64 +2106,63 @@ $('companion-text').addEventListener('input',()=>{
 });
 $('reviewed-robot-preview').addEventListener('click',async()=>{
  if(!authorizedActor||reviewedActionBusy)return;
- const text=$('companion-text').value.trim(),epoch=companionIdentityEpoch;
+ const text=$('companion-text').value.trim(),epoch=reviewedUiEpoch;
  reviewedAction=null;reviewedActionBusy=true;updateReviewedRobotButtons();
  try{
   const result=await api('/api/voice-action/preview',{text});
-  if(epoch!==companionIdentityEpoch||text!==$('companion-text').value.trim())return;
+  if(epoch!==reviewedUiEpoch||text!==$('companion-text').value.trim())return;
   reviewedAction={text,confirmedIntent:result.intent.key,
    requestId:'voice_'+crypto.randomUUID().replaceAll('-','')};
   reviewedStatus('待确认：'+result.intent.label+'（尚未执行）');
- }catch(error){if(epoch===companionIdentityEpoch)reviewedStatus(error.message);}
+ }catch(error){if(epoch===reviewedUiEpoch)reviewedStatus(error.message);}
  finally{reviewedActionBusy=false;updateReviewedRobotButtons();}
 });
 $('reviewed-robot-execute').addEventListener('click',async()=>{
  if(!authorizedActor||reviewedActionBusy||!reviewedAction)return;
- const pending=reviewedAction,epoch=companionIdentityEpoch;
+ const pending=reviewedAction,epoch=reviewedUiEpoch;
  if(pending.text!==$('companion-text').value.trim()){
   reviewedAction=null;reviewedStatus('文字已变化，请重新预览。');return;
  }
  reviewedActionBusy=true;updateReviewedRobotButtons();
  try{
   const result=await api('/api/voice-action/execute',pending);
-  if(epoch!==companionIdentityEpoch)return;
+  if(epoch!==reviewedUiEpoch)return;
   reviewedAction=null;reviewedTaskId=result.task?.id??null;
-  reviewedTaskStatus=result.task??{status:'stopped',message:result.message};
+  reviewedTaskStatus=result.task??null;
   reviewedStatus(result.message);
   await refresh();
  }catch(error){
-  if(epoch===companionIdentityEpoch)reviewedStatus('未能确认执行结果：'+error.message+'。如需重试，请保留本次确认。');
+  if(epoch===reviewedUiEpoch)reviewedStatus('未能确认执行结果：'+error.message+'。如需重试，请保留本次确认。');
  }finally{reviewedActionBusy=false;updateReviewedRobotButtons();}
 });
 $('reviewed-robot-stop').addEventListener('click',async()=>{
  if(!authorizedActor)return;
- const epoch=companionIdentityEpoch;
+ const epoch=++reviewedUiEpoch;
  // 急停不等待预览、语音模型或动作执行请求结束。
- reviewedAction=null;updateReviewedRobotButtons();
+ reviewedAction=null;reviewedTaskId=null;reviewedTaskStatus=null;updateReviewedRobotButtons();
  try{
-  const result=await api('/api/safety/stop',{});
-  if(epoch!==companionIdentityEpoch)return;
-  reviewedTaskStatus={status:'stopped',message:'本地模拟急停已锁定；仅家长可解除。'};
-  reviewedStatus(reviewedTaskStatus.message);await refresh();
- }catch(error){if(epoch===companionIdentityEpoch)reviewedStatus('急停未获确认：'+error.message);}
+  await api('/api/safety/stop',{});
+  if(epoch!==reviewedUiEpoch)return;
+  reviewedStatus('本地模拟急停已获服务端确认；仅家长可解除。');await refresh();
+ }catch(error){if(epoch===reviewedUiEpoch)reviewedStatus('急停未获确认：'+error.message);}
 });
 $('reviewed-robot-cancel').addEventListener('click',async()=>{
  if(authorizedActor!=='parent'||reviewedActionBusy||!reviewedTaskId)return;
- const id=reviewedTaskId,epoch=companionIdentityEpoch;
+ const id=reviewedTaskId,epoch=reviewedUiEpoch;
  reviewedActionBusy=true;updateReviewedRobotButtons();
  try{
   await api('/api/tasks/cancel',{taskId:id});
-  if(epoch===companionIdentityEpoch&&id===reviewedTaskId)await refreshReviewedRobotAction();
- }catch(error){if(epoch===companionIdentityEpoch)reviewedStatus('取消未获确认：'+error.message);}
+  if(epoch===reviewedUiEpoch&&id===reviewedTaskId)await refreshReviewedRobotAction();
+ }catch(error){if(epoch===reviewedUiEpoch)reviewedStatus('取消未获确认：'+error.message);}
  finally{reviewedActionBusy=false;updateReviewedRobotButtons();}
 });
 $('reviewed-robot-speak').addEventListener('click',async()=>{
  if(!authorizedActor||companionBusy||!reviewedTaskStatus)return;
- const epoch=companionIdentityEpoch;
+ const epoch=reviewedUiEpoch;
  // 朗读前重新检查隐私与任务状态；不得把过期状态或未确认的动作当成功。
- if(reviewedTaskId)await refreshReviewedRobotAction();
+ if(!reviewedTaskId||!await refreshReviewedRobotAction())return;
  await refreshCompanionPrivacy(true);
- if(epoch!==companionIdentityEpoch||!reviewedTaskStatus||companionBusy)return;
+ if(epoch!==reviewedUiEpoch||!reviewedTaskStatus||companionBusy)return;
  if(!companionPrivacy.voiceOutputAllowed||!$('companion-read-aloud').checked){
   reviewedStatus('朗读需要家长授权并开启浏览器朗读。');return;
  }
