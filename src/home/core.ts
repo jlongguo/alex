@@ -16,6 +16,8 @@ export class HomeCore {
   private sequence=0;
   private taskSeq=0;
   private activeTaskId:string|null=null;
+  // 停止/解除会废弃尚未返回的异步模型动作建议，防止解除后执行旧命令。
+  private safetyEpoch=0;
   private listeners=new Set<(e:HomeEvent)=>void>();
   constructor(provider:AgentProvider=new RuleAgentProvider()){
     this.provider=provider;
@@ -31,13 +33,17 @@ export class HomeCore {
   listDevices():DeviceDescriptor[]{return [{id:this.robot.id,name:'Companion Bot 01',type:'mobile_robot',capabilities:['navigation.goto','navigation.dock','audio.input','audio.output','display.face'],online:this.robot.getState().online}];}
   state(){return {robot:this.robot.getState(),path:this.robot.getPath(),map:MAP,tasks:this.tasks.map(t=>({...t})),activeTaskId:this.activeTaskId,skills:this.skills.list(),events:[...this.events]};}
   listTasks(){return this.tasks.map(t=>({...t}));}
+  // 仅供本地已确认动作凭据绑定，不是持久化身份或物理安全证明。
+  reviewSafetyRevision():number {return this.safetyEpoch;}
   /** Export bounded simulated task/event state. No secret or physical motor state is persisted. */
-  snapshot(){return {schemaVersion:1,taskSeq:this.taskSeq,sequence:this.sequence,tasks:this.listTasks(),events:[...this.events]};}
+  snapshot(){return {schemaVersion:1,taskSeq:this.taskSeq,sequence:this.sequence,tasks:this.listTasks(),events:[...this.events],emergencyStopped:this.robot.getState().emergencyStopped};}
   /** Restores history, but NEVER automatically resumes movement after an application restart. */
   restore(value:unknown):void {
     if(!value || typeof value!=='object')throw new Error('INVALID_SNAPSHOT');
     const v=value as ReturnType<HomeCore['snapshot']>;
     if(v.schemaVersion!==1 || !Number.isSafeInteger(v.taskSeq) || v.taskSeq<0 || v.taskSeq>100000000 || !Number.isSafeInteger(v.sequence) || v.sequence<0 || !Array.isArray(v.tasks) || v.tasks.length>100 || !Array.isArray(v.events) || v.events.length>150)throw new Error('INVALID_SNAPSHOT');
+    // 兼容旧 schemaVersion:1 快照，但拒绝错误类型的急停状态。
+    if(v.emergencyStopped!==undefined&&typeof v.emergencyStopped!=='boolean')throw new Error('INVALID_SNAPSHOT');
     const statusOptions=['queued','running','succeeded','failed','cancelled','stopped'];
     const parsed=v.tasks.map(task=>{
       if(!task || typeof task!=='object' || !/^task-[1-9]\d*$/.test(task.id) || !destinations.includes(task.destination) || !actors.includes(task.actor) || !['navigation.goto','navigation.dock'].includes(task.capability) || !statusOptions.includes(task.status) || !Number.isFinite(task.progress) || task.progress<0 || task.progress>100 || typeof task.createdAt!=='string' || typeof task.updatedAt!=='string')throw new Error('INVALID_SNAPSHOT');
@@ -50,6 +56,10 @@ export class HomeCore {
     this.taskSeq=v.taskSeq;
     this.sequence=v.sequence;
     this.activeTaskId=null;
+    this.safetyEpoch++;
+    if(v.emergencyStopped===true)this.robot.emergencyStop();
+    else if(this.robot.getState().emergencyStopped)this.robot.resetEmergencyStop();
+    else if(this.robot.getState().movement==='moving')this.robot.stop();
     for(const task of this.tasks){
       if(task.status==='running'||task.status==='queued'){
         task.status='stopped';task.reason='Interrupted by application restart; manual restart required';task.updatedAt=new Date().toISOString();
@@ -126,7 +136,7 @@ export class HomeCore {
   emergencyStop(actor:Actor):CommandResult {
     this.assertActor(actor);
     // Any actor can stop physical movement. A child cannot clear the stop.
-    this.robot.emergencyStop();this.finishTask('stopped',`Emergency stop by ${actor}`);
+    this.safetyEpoch++;this.robot.emergencyStop();this.finishTask('stopped',`Emergency stop by ${actor}`);
     this.emit('robot.state','Emergency stop latched',this.robot.getState());
     return {ok:true,message:'Emergency stop latched'};
   }
@@ -134,7 +144,9 @@ export class HomeCore {
     this.assertActor(actor);
     const decision=this.policy.checkControl(actor,'safety.reset');
     if(!decision.allowed)return {ok:false,message:decision.reason};
-    this.robot.resetEmergencyStop();this.emit('robot.state','Emergency stop cleared by parent',this.robot.getState());
+    // 未锁定时 reset 不应改变正在执行的运动状态。
+    if(!this.robot.getState().emergencyStopped)return {ok:true,message:'Emergency stop already cleared'};
+    this.safetyEpoch++;this.robot.resetEmergencyStop();this.emit('robot.state','Emergency stop cleared by parent',this.robot.getState());
     return {ok:true,message:'Emergency stop cleared'};
   }
   setObstacle(present:boolean,actor:Actor):CommandResult {
@@ -163,8 +175,10 @@ export class HomeCore {
     this.assertActor(actor);
     if(typeof text!=='string'||!text.trim()||text.length>500)throw new Error('INVALID_COMMAND');
     try {
-      const proposed=await this.provider.propose(text,hints);
-      return this.executeIntent(validateProposal(proposed),actor,requestId);
+      const epoch=this.safetyEpoch;
+      const proposed=validateProposal(await this.provider.propose(text,hints));
+      if(proposed.type!=='stop'&&epoch!==this.safetyEpoch)return {ok:false,message:'Safety state changed; stale agent proposal rejected.'};
+      return this.executeIntent(proposed,actor,requestId);
     }catch(err){
       // Fail closed. Do not guess and issue motion commands when the LLM fails.
       const message=err instanceof Error?err.message:'AGENT_ERROR';

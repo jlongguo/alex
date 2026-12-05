@@ -146,6 +146,19 @@
           <button type="button" id="companion-barge-in" class="secondary-btn" disabled>打断朗读并开始语音输入</button>
           <button type="button" id="companion-audio-cancel" class="secondary-btn" disabled>停止录音／播放</button>
         </div>
+        <div class="panel" aria-labelledby="reviewed-robot-action-title">
+          <h3 id="reviewed-robot-action-title">R83 · 已确认文字 → 本地模拟机器人</h3>
+          <p class="helper">先核对输入框的文字，再预览并确认动作。仅家长可用此入口移动模拟机器人，儿童可请求急停。聊天、转写和朗读不会自动执行动作。不控制外部设备或实体电机。</p>
+          <div class="command-form">
+            <button type="button" id="reviewed-robot-preview" class="secondary-btn" disabled>预览动作</button>
+            <button type="button" id="reviewed-robot-execute" disabled>确认执行</button>
+            <button type="button" id="reviewed-robot-stop" class="secondary-btn" disabled>立即模拟急停</button>
+            <button type="button" id="reviewed-robot-cancel" class="secondary-btn" disabled>取消当前动作</button>
+            <button type="button" id="reviewed-robot-speak" class="secondary-btn" disabled>朗读当前动作状态</button>
+          </div>
+          <p class="helper">指令示例：去书桌、去客厅、去故事角、回充电基站、紧急停止。朗读需已有语音输出授权。</p>
+          <p id="reviewed-robot-status" class="helper" role="status" aria-live="polite">尚未预览动作。</p>
+        </div>
         <p id="companion-speech-budget" class="helper" role="status">语音额度：尚未检查。显示的是 Alex 已下发的音频量，不等于云端计费。</p>
         <p id="companion-playback-status" class="helper" role="status">流式语音默认关闭，需要独立家长授权，音频播放进度只由浏览器事件估算；可随时打断。</p>
         <p id="companion-realtime-partial" class="helper" role="status">实时转写：未启用。若使用，将在录音期间把音频传给家长配置的第三方实时转写供应商。</p>
