@@ -3,10 +3,9 @@
 import assert from 'node:assert/strict';
 import {spawn,spawnSync} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp,rm,mkdir} from 'node:fs/promises';
+import {mkdtemp,rm,mkdir,readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createServer} from 'node:net';
 import {existsSync} from 'node:fs';
 import {getLoopbackJson} from './loopback-http.mjs';
 
@@ -25,20 +24,13 @@ const envFiles={
  ALEX_SKILL_TRANSACTIONS_FILE:'transactions.json',
  ALEX_SKILL_BATCH_WAL_FILE:'batch-wal.json',
  GATEWAY_FILE:'gateway.json',WORKFLOW_FILE:'workflows.json',
- PLAN_FILE:'plans.json',PROPOSAL_FILE:'proposals.json'
+ PLAN_FILE:'plans.json',PROPOSAL_FILE:'proposals.json',
+ ALEX_RELEASE_APPROVAL_FILE:'release-approvals.json',ALEX_SERVER_LOCK_FILE:'server.lock'
 };
 const timeout=async(promise,ms,label)=>Promise.race([
  promise,
  delay(ms).then(()=>{throw Error('R54_TIMEOUT_'+label);})
 ]);
-async function freePort(){
- const server=createServer();
- server.listen(0,'127.0.0.1');
- await once(server,'listening');
- const port=server.address().port;
- await new Promise((resolve,reject)=>server.close(err=>err?reject(err):resolve()));
- return port;
-}
 function findChrome(){
  const preferred=[process.env.CHROME_BIN,
   '/usr/bin/google-chrome','/usr/bin/google-chrome-stable',
@@ -60,25 +52,30 @@ async function stopProcess(child,signal='SIGTERM'){
  await timeout(exiting,8000,'STOP_CHILD');
 }
 async function startAlex(dir){
- const port=await freePort();
  const env={
-  PORT:String(port),AUTH_MODE:'local',ALEX_PARENT_PASSWORD:'r54-only-test-parent-password',
+  HOST:'127.0.0.1',PORT:'0',AUTH_MODE:'local',ALEX_PARENT_PASSWORD:'r54-only-test-parent-password',
   ALEX_CHILD_PIN:'778844',ALEX_CONVERSATION_PERSIST:'1',AGENT_PROVIDER:'rules',
   ALEX_CHAT_PROVIDER:'offline',ALEX_AUDIO_PROVIDER:'disabled',
   ALEX_REALTIME_PROVIDER:'disabled',ALEX_SPEECH_STREAM_PROVIDER:'disabled',
   ...Object.fromEntries(Object.entries(envFiles).map(([key,name])=>[key,join(dir,name)]))
  };
  const child=spawn(process.execPath,['scripts/server.mjs'],{
-  cwd:project,env:{...process.env,...env},stdio:['ignore','ignore','pipe']
+  cwd:project,env:{...process.env,...env},stdio:['ignore','pipe','pipe']
  });
- let stderr='';
- child.stderr.setEncoding('utf8');
- child.stderr.on('data',chunk=>{if(stderr.length<1600)stderr+=chunk.slice(0,1600);});
- const base='http://127.0.0.1:'+port;
+ let stderr='',stdout='',base=null,spawnError=null;
+ child.once('error',error=>{spawnError=error;});
+ child.stderr.setEncoding('utf8');child.stdout.setEncoding('utf8');
+ child.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-2400);});
+ child.stdout.on('data',chunk=>{
+  stdout=(stdout+chunk).slice(-4096);
+  const match=stdout.match(/Home Agent OS ready → (http:\/\/127\.0\.0\.1:\d+)\r?\n/);
+  if(match)base=match[1];
+ });
  let lastError=null;
  for(let i=0;i<140;i++){
-  if(child.exitCode!==null)throw Error('R54_ALEX_EXITED:'+stderr);
-  try{if((await fetch(base+'/api/health')).ok)return {child,base,env};}
+  if(spawnError)throw spawnError;
+  if(child.exitCode!==null||child.signalCode!==null)throw Error('R54_ALEX_EXITED:'+stderr);
+  try{if(base&&(await fetch(base+'/api/health',{signal:AbortSignal.timeout(1000)})).ok)return {child,base,env};}
   catch(err){lastError=err;}
   await delay(60);
  }
@@ -89,16 +86,15 @@ async function startChrome(root){
  const executable=findChrome();
  const data=join(root,'chrome-data');
  await mkdir(data);
- // 使用显式 localhost 端口并直接探测 CDP HTTP endpoint，避免依赖
- // DevToolsActivePort 文件的创建时序。GitHub hosted runner 偶发会在该文件
- // 出现前卡在无效 D-Bus session 地址初始化，导致浏览器验收假性超时。
- const port=await freePort();
+ // 由 Chromium 自己绑定动态端口，避免先探测后释放端口的 TOCTOU。
+ // 独立 profile 中的 DevToolsActivePort 和当前子进程 stderr 均可发现实际端口；
+ // 必须成功读取 CDP 页面后才算就绪，不能以单个日志或文件替代浏览器验收。
  const args=[
   '--headless=new','--no-first-run','--no-default-browser-check',
   '--disable-background-networking','--disable-extensions','--disable-sync',
   '--disable-dev-shm-usage','--disable-gpu',
   '--remote-debugging-address=127.0.0.1',
-  '--remote-debugging-port='+port,
+  '--remote-debugging-port=0',
   '--remote-allow-origins=*','--user-data-dir='+data,
   '--no-sandbox','about:blank'
  ];
@@ -111,18 +107,37 @@ async function startChrome(root){
  const child=spawn(executable,args,{
   env:chromeEnv,stdio:['ignore','ignore','pipe']
  });
- let stderr='',lastError=null;
+ let stderr='',lastError=null,port=null,spawnError=null;
+ child.once('error',error=>{spawnError=error;});
  child.stderr.setEncoding('utf8');
- child.stderr.on('data',chunk=>{if(stderr.length<2400)stderr+=chunk.slice(0,2400);});
- for(let i=0;i<180;i++){
-  if(child.exitCode!==null)throw Error('R54_CHROME_EXITED:'+stderr);
+ child.stderr.on('data',chunk=>{
+  stderr=(stderr+chunk).slice(-8192);
+  const match=stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\/devtools\/browser\//);
+  if(match&&Number(match[1])>0&&Number(match[1])<=65535)port=Number(match[1]);
+ });
+ const deadline=Date.now()+25000;
+ while(Date.now()<deadline){
+  if(spawnError)throw spawnError;
+  if(child.exitCode!==null||child.signalCode!==null)throw Error('R54_CHROME_EXITED:'+stderr);
   try{
+   if(port===null){
+    try{
+     const value=(await readFile(join(data,'DevToolsActivePort'),'utf8')).split(/\r?\n/)[0];
+     if(/^\d{1,5}$/.test(value)&&Number(value)>0&&Number(value)<=65535)port=Number(value);
+    }catch(error){if(error.code!=='ENOENT')throw error;}
+   }
+   if(port===null){await delay(70);continue;}
    const tabs=await getLoopbackJson('http://127.0.0.1:'+port+'/json/list',
     {timeoutMs:500});
    const target=Array.isArray(tabs)
     ?tabs.find(tab=>tab.type==='page'&&tab.webSocketDebuggerUrl)
     :null;
-   if(target)return {child,target:target.webSocketDebuggerUrl};
+   if(target){
+    const url=new URL(target.webSocketDebuggerUrl);
+    if(url.protocol!=='ws:'||url.hostname!=='127.0.0.1'||Number(url.port)!==port||!url.pathname.startsWith('/devtools/page/'))
+     throw Error('R54_INVALID_DEVTOOLS_TARGET');
+    return {child,target:url.href};
+   }
   }catch(error){
    if(!(error instanceof Error))throw error;
    lastError=error;
