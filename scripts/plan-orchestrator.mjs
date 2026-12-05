@@ -198,7 +198,8 @@ export class PlanOrchestrator {
   stopForSafety(){return this.#exclusive(async()=>{
     let count=0;
     for(const p of this.plans.filter(x=>x.status==='running')){await this.#finish(p,'stopped','Simulation safety interlock active');count++;}
-    await this.store.flush();return count;
+    // 上次停止写入可能失败但内存状态已终结；重试必须重新持久化完整快照。
+    await this.#saveAndBroadcast([]);return count;
   });}
   async tick(){
     return this.#exclusive(async()=>{

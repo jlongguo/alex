@@ -158,3 +158,38 @@ test('R84 导航已成功但技能未开始时断连再重连，旧编排不可�
   await Promise.all([reA(),reB()]);
  }finally{await f.close();}
 });
+
+test('R84 模拟 Plan 停止落盘失败后，重复急停重新写入终态',async()=>{
+ const f=await fixture();
+ try{
+  const a=await f.pair('retry-plan');
+  const plan=await f.plans.start('parent',{deviceId:a.deviceId,templateId:'learn.at.desk',requestId:'r84-save-retry'});
+  assert.equal(plan.ok,true);
+  const original=f.plans.store.save.bind(f.plans.store);let rejectOnce=true;
+  f.plans.store.save=async snapshot=>{
+   if(rejectOnce){rejectOnce=false;throw Error('R84_TEST_WRITE_FAILURE');}
+   return original(snapshot);
+  };
+  f.core.emergencyStop('child');
+  await f.gateway.stopForSafety();
+  await assert.rejects(f.plans.stopForSafety(),/R84_TEST_WRITE_FAILURE/);
+  assert.equal(f.plans.get(plan.plan.id).status,'stopped');
+  await f.plans.stopForSafety();
+  const saved=await f.plans.store.load();
+  assert.equal(saved.plans.find(item=>item.id===plan.plan.id).status,'stopped');
+ }finally{await f.close();}
+});
+test('R84 活动 Workflow 达到容量时不可截断，否则会丢失停止对象',async()=>{
+ const f=await fixture();
+ try{
+  const a=await f.pair('capacity-workflow'),b=await f.pair('capacity-other');
+  f.workflows.maxWorkflows=1;
+  const first=await f.workflows.start('parent',{deviceId:a.deviceId,recipe:'story.corner',requestId:'r84-wf-cap-first'});
+  assert.equal(first.ok,true);
+  const second=await f.workflows.start('parent',{deviceId:b.deviceId,recipe:'story.corner',requestId:'r84-wf-cap-next'});
+  assert.equal(second.message,'WORKFLOW_CAPACITY_REACHED');
+  assert.equal(f.workflows.list()[0].id,first.workflow.id);
+  f.core.emergencyStop('child');await f.drain();
+  assert.equal(f.workflows.get(first.workflow.id).status,'stopped');
+ }finally{await f.close();}
+});

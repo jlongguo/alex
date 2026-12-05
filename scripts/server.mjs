@@ -1539,13 +1539,13 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
               // The model only proposes an intent; it never controls arbitrary hardware.
               if(actor!=='parent')throw new Error('PARENT_REQUIRED');
               if(typeof data.text!=='string'||!data.text.trim()||data.text.length>500)throw new Error('INVALID_COMMAND');
-              const safety=gateway.safetyState();
+              const safety=gateway.safetyState(),connectionRevision=gateway.connectionRevision(data.deviceId);
               if(safety.locked){result={ok:false,message:'SIM_SAFETY_INTERLOCK_ACTIVE'};break;}
               let proposal;
               try{proposal=validateProposal(await provider.propose(data.text,agentMemoryEnabled?memory.forAgent(actor):[]));}
               catch{result={ok:false,message:'Agent proposal invalid; no device action issued'};break;}
               if(proposal.type!=='navigate'){result={ok:false,message:'Only virtual navigation is supported for remote simulated devices'};break;}
-              result=await gateway.dispatch(actor,{deviceId:data.deviceId,capability:'sim.navigation.goto',params:{destination:proposal.destination},requestId:data.requestId},safety.revision);
+              result=await gateway.dispatch(actor,{deviceId:data.deviceId,capability:'sim.navigation.goto',params:{destination:proposal.destination},requestId:data.requestId},safety.revision,connectionRevision);
               break;
             }
             result=await core.commandAsync(data.text,actor,data.requestId,agentMemoryEnabled?memory.forAgent(actor):[]);

@@ -66,6 +66,7 @@ export class WorkflowOrchestrator {
       if(safety.locked||this.gateway.safetyAllows?.(safety.revision)===false)return {ok:false,message:'SIM_SAFETY_INTERLOCK_ACTIVE'};
       const previous=this.workflows.find(w=>w.requestId===externalRequestId);
       if(previous)return previous.recipe===recipe&&previous.requestedDeviceId===(deviceId??null)?{ok:true,workflow:copy(previous),duplicate:true}:{ok:false,message:'IDEMPOTENCY_CONFLICT'};
+      if(this.workflows.length>=this.maxWorkflows&&!this.workflows.some(w=>endStates.has(w.status)))return {ok:false,message:'WORKFLOW_CAPACITY_REACHED'};
       const chosen=this.selectDevice(recipe,deviceId);
       if(!chosen)return {ok:false,message:'NO_APPROVED_AVAILABLE_DEVICE'};
       // Verify the skill before sending a movement task; availability/permission are checked again on arrival.
@@ -73,7 +74,8 @@ export class WorkflowOrchestrator {
       if(!manifest||!manifest.enabled||!manifest.allowedActors.includes(actor))return {ok:false,message:'SKILL_UNAVAILABLE'};
       const now=this.clock(),iso=new Date(now).toISOString();
       const w={id:`wf-${randomUUID()}`,requestId:externalRequestId,recipe,deviceId:chosen,requestedDeviceId:deviceId??null,actor,safetyRevision:safety.revision,connectionRevision:this.gateway.connectionRevision?.(chosen)??0,status:'dispatching',createdMs:now,createdAt:iso,updatedAt:iso,reason:null,steps:[],navigationJobId:null,audioJobId:null};
-      this.workflows.unshift(w);if(this.workflows.length>this.maxWorkflows)this.workflows.length=this.maxWorkflows;
+      // 活动编排仍需参与全局停止，不能被历史容量截断。
+      this.workflows.unshift(w);if(this.workflows.length>this.maxWorkflows)this.workflows.splice(this.workflows.findLastIndex(x=>endStates.has(x.status)),1);
       // Persist intent before dispatch, so process crash cannot silently repeat instructions.
       try{await this.save();}catch(e){this.workflows=this.workflows.filter(x=>x!==w);throw e;}
       try{
