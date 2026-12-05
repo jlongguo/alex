@@ -34,7 +34,8 @@ async function run(job){
   running.add(job.id);
   try{
     const started=await request('/api/gateway/result','POST',{deviceId,jobId:job.id,status:'running'});
-    if(!started.ok||stopping||cancelled.has(job.id))return;
+    // 已由另一条连接确认 running 的任务不重新执行。
+    if(!started.ok||started.duplicate||stopping||cancelled.has(job.id))return;
     console.log(`[virtual] ${job.capability}: ${JSON.stringify(job.params)}`);
     if(job.capability==='sim.navigation.goto'){
       const outcome=await nav.navigate(job.params.destination,{

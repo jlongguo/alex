@@ -57,9 +57,9 @@ async function boot(env){
   throw Error('R83_SERVER_START_TIMEOUT:'+err);
  }catch(error){await stop(child);throw error;}
 }
-async function req(base,path,cookie,data){
+async function req(base,path,cookie,data,token){
  const response=await fetch(base+path,{method:data===undefined?'GET':'POST',
-  headers:{...(cookie?{Cookie:cookie}:{}),...(data===undefined?{}:{'Content-Type':'application/json'})},
+  headers:{...(cookie?{Cookie:cookie}:{}),...(token?{Authorization:'Bearer '+token}:{}),...(data===undefined?{}:{'Content-Type':'application/json'})},
   ...(data===undefined?{}:{body:JSON.stringify(data)}),signal:AbortSignal.timeout(5000)});
  return {status:response.status,data:await response.json(),cookie:response.headers.get('set-cookie')?.split(';')[0]};
 }
@@ -130,5 +130,51 @@ test('R83 实际 HTTP：认证、预览、独立确认、取消、儿童急停�
   assert.equal((await req(server.base,'/api/voice-action/execute',restored,third)).status,400);
   const fresh=action('去故事角','navigate:story_corner',await previewAction(server.base,restored,'去故事角'));
   assert.equal((await req(server.base,'/api/voice-action/execute',restored,fresh)).status,200);
+ }finally{if(server)await stop(server.child);await rm(dir,{recursive:true,force:true});}
+});
+
+test('R84 实际 HTTP：三台虚拟设备、儿童全局急停、编排终止与重启后禁止派发',{timeout:60000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'alex-r84-http-')),env=envFor(dir);
+ let server=null;
+ try{
+  server=await boot(env);
+  const base=server.base,parent=await login(base,'parent',env.ALEX_PARENT_PASSWORD),
+   child=await login(base,'child',env.ALEX_CHILD_PIN);
+  async function pair(name){
+   const code=await req(base,'/api/devices/pair/start',parent,{});
+   const linked=await req(base,'/api/devices/pair/complete',null,{code:code.data.code,name});
+   assert.equal(linked.status,200);
+   const d=linked.data,caps=['sim.navigation.goto','audio.output'];
+   assert.equal((await req(base,'/api/devices/capabilities',null,{deviceId:d.deviceId,capabilities:caps,protocolVersion:1},d.token)).status,200);
+   assert.equal((await req(base,'/api/devices/heartbeat',null,{deviceId:d.deviceId},d.token)).status,200);
+   assert.equal((await req(base,'/api/devices/capabilities/approve',parent,{deviceId:d.deviceId,capabilities:caps})).status,200);
+   return d;
+  }
+  const a=await pair('direct'),b=await pair('workflow'),c=await pair('plan');
+  const cmd={deviceId:a.deviceId,capability:'sim.navigation.goto',params:{destination:'sofa'},requestId:'r84-http-direct'};
+  const direct=await req(base,'/api/gateway/dispatch',parent,cmd);
+  const workflow=await req(base,'/api/workflows/start',parent,{deviceId:b.deviceId,recipe:'story.corner',requestId:'r84-http-workflow'});
+  const plan=await req(base,'/api/plans/start',parent,{deviceId:c.deviceId,templateId:'learn.at.desk',requestId:'r84-http-plan'});
+  assert.equal(direct.status,200);assert.equal(workflow.status,200);assert.equal(plan.status,200);
+  assert.equal((await req(base,'/api/tasks',parent,{capability:'navigation.goto',params:{destination:'study_desk'}})).status,200);
+  const stopReview=await previewAction(base,child,'紧急停止');
+  assert.equal((await req(base,'/api/voice-action/execute',child,action('紧急停止','stop',stopReview))).status,200);
+  assert.equal((await req(base,'/api/state',parent)).data.robot.emergencyStopped,true);
+  assert.ok((await req(base,'/api/gateway/jobs',parent)).data.jobs.every(job=>job.status==='stopped'));
+  assert.equal((await req(base,'/api/workflows',parent)).data.workflows[0].status,'stopped');
+  assert.equal((await req(base,'/api/plans',parent)).data.plans[0].status,'stopped');
+  assert.equal((await req(base,'/api/gateway/dispatch',parent,{...cmd,requestId:'r84-http-denied'})).status,409);
+  assert.equal((await req(base,'/api/gateway/poll?deviceId='+a.deviceId,null,undefined,a.token)).data.jobs.length,0);
+  assert.equal((await req(base,'/api/gateway/result',null,{deviceId:a.deviceId,jobId:direct.data.job.id,status:'running'},a.token)).status,409);
+  assert.equal((await req(base,'/api/safety/reset',child,{})).status,409);
+  await stop(server.child);server=null;
+  server=await boot(env);
+  const restored=await login(server.base,'parent',env.ALEX_PARENT_PASSWORD);
+  assert.equal((await req(server.base,'/api/state',restored)).data.robot.emergencyStopped,true);
+  assert.equal((await req(server.base,'/api/gateway/dispatch',restored,{...cmd,requestId:'r84-http-denied2'})).status,409);
+  assert.equal((await req(server.base,'/api/safety/reset',restored,{})).status,200);
+  assert.equal((await req(server.base,'/api/devices/heartbeat',null,{deviceId:a.deviceId},a.token)).status,200);
+  assert.equal((await req(server.base,'/api/gateway/dispatch',restored,cmd)).data.job.status,'stopped');
+  assert.equal((await req(server.base,'/api/gateway/dispatch',restored,{...cmd,requestId:'r84-http-fresh'})).status,200);
  }finally{if(server)await stop(server.child);await rm(dir,{recursive:true,force:true});}
 });
