@@ -214,7 +214,10 @@ export class DeviceGateway {
       const job=this.jobs.find(j=>j.id===jobId&&j.deviceId===deviceId);
       if(!job)throw new Error('UNKNOWN_GATEWAY_JOB');
       if(!this.registry.authenticate(deviceId,token))throw Error('DEVICE_UNAUTHORIZED');
-      if(!this.registry.get(deviceId)?.capabilities.includes(job.capability))return {ok:false,message:'DEVICE_CAPABILITY_NOT_APPROVED'};
+      if(!this.registry.get(deviceId)?.capabilities.includes(job.capability)){
+        if(!terminal.has(job.status)){this.#stopJobs([job],'Device capability revoked');await this.save();}
+        return {ok:false,message:'DEVICE_CAPABILITY_NOT_APPROVED'};
+      }
       // Terminal acknowledgements remain idempotent only if they were
       // completed before expiry. An already-running device must still pass
       // current heartbeat/deadline checks even for a duplicate 'running'.
@@ -328,7 +331,10 @@ export class DeviceGateway {
         if(!this.safetyAllows(job.safetyRevision??0)||now-job.createdMs>this.timeoutMs || !this.online(job.deviceId)||
           !this.connectionAllows(job.deviceId,job.connectionRevision??0)||!this.registry.get(job.deviceId)?.capabilities.includes(job.capability)||
           (job.reviewedVoice===true&&this.registry.get(job.deviceId)?.protocolVersion<2)){
-          job.status='stopped';job.reason=!this.safetyAllows(job.safetyRevision??0)?'Simulation safety interlock changed':!this.online(job.deviceId)?'Device disconnected or heartbeat stale':'Gateway task timed out';job.updatedAt=ts;changed++;
+          const unauthorized=!this.registry.get(job.deviceId)?.capabilities.includes(job.capability)||
+            (job.reviewedVoice===true&&this.registry.get(job.deviceId)?.protocolVersion<2);
+          job.status='stopped';job.reason=!this.safetyAllows(job.safetyRevision??0)?'Simulation safety interlock changed':
+            unauthorized?'Device authorization or protocol changed':!this.online(job.deviceId)||!this.connectionAllows(job.deviceId,job.connectionRevision??0)?'Device disconnected or heartbeat stale':'Gateway task timed out';job.updatedAt=ts;changed++;
           this.#record('job.stopped',job);
           this.#notify(job.deviceId,{type:'job.stopped',job});
         }

@@ -234,3 +234,44 @@ test('R85 实际 HTTP：配对虚拟设备预览、并发确认、到达反馈�
   assert.equal((await req(server.base,'/api/voice-action/execute',restored,data)).status,400);
  }finally{if(server)await stop(server.child);await rm(dir,{recursive:true,force:true});}
 });
+
+test('R85 真实虚拟设备进程从确认入口执行网格导航并回报模拟到达',{timeout:60000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'alex-r85-client-')),env=envFor(dir);
+ let server=null,sim=null,simLog='';
+ try{
+  server=await boot(env);
+  const base=server.base,parent=await login(base,'parent',env.ALEX_PARENT_PASSWORD);
+  const pairing=await req(base,'/api/devices/pair/start',parent,{});
+  const linked=await req(base,'/api/devices/pair/complete',null,{code:pairing.data.code,name:'R85 grid client'});
+  assert.equal(linked.status,200);
+  const d=linked.data;
+  sim=spawn(process.execPath,['scripts/virtual-device.mjs'],{cwd,env:{...process.env,...env,ALEX_BASE_URL:base,
+   ALEX_DEVICE_ID:d.deviceId,ALEX_DEVICE_TOKEN:d.token,ALEX_NAV_BACKEND:'grid',ALEX_SIM_STEP_MS:'25',ALEX_SIM_OBSTACLE:'0'},stdio:['ignore','pipe','pipe']});
+  sim.stdout.setEncoding('utf8');sim.stderr.setEncoding('utf8');
+  sim.stdout.on('data',chunk=>{simLog=(simLog+chunk).slice(-2048);});
+  sim.stderr.on('data',chunk=>{simLog=(simLog+chunk).slice(-2048);});
+  let announced=false;
+  for(let i=0;i<100;i++){
+   if(sim.exitCode!==null||sim.signalCode!==null)throw Error('R85_CLIENT_EXIT');
+   if(simLog.includes('waiting for parent capability approval')){announced=true;break;}
+   await sleep(50);
+  }
+  assert.equal(announced,true);
+  assert.equal((await req(base,'/api/devices/capabilities/approve',parent,{deviceId:d.deviceId,capabilities:['sim.navigation.goto']})).status,200);
+  const p=await req(base,'/api/voice-action/preview',parent,{text:'去书桌',deviceId:d.deviceId});
+  assert.equal(p.status,200);
+  const result=await req(base,'/api/voice-action/execute',parent,{...action('去书桌',p.data.intent.key,p.data),deviceId:d.deviceId});
+  assert.equal(result.status,200);
+  const path='/api/voice-action/status?taskId='+result.data.task.id;
+  let task=null;
+  for(let i=0;i<200;i++){
+   const r=await req(base,path,parent);
+   assert.equal(r.status,200);task=r.data.task;
+   if(['succeeded','failed','stopped','cancelled'].includes(task.status))break;
+   await sleep(50);
+  }
+  assert.equal(task?.status,'succeeded');assert.equal(task.simulatedArrivalReported,true);
+  assert.equal(task.physicalActionVerified,false);assert.equal(task.progress,100);
+  assert.equal((await req(base,'/api/gateway/jobs',parent)).data.jobs.length,1);
+ }finally{if(sim)await stop(sim);if(server)await stop(server.child);await rm(dir,{recursive:true,force:true});}
+});
