@@ -45,6 +45,7 @@ import {StreamingPcmSpeechProvider} from './streaming-speech-provider.mjs';
 import {StreamingSpeechSessions} from './streaming-speech-sessions.mjs';
 import {SegmentedPcmSpeechProvider} from './segmented-pcm-speech-provider.mjs';
 import {VoiceTurnOrchestrator} from './voice-turn-orchestrator.mjs';
+import {previewReviewedRobotAction,executeReviewedRobotAction,readReviewedRobotTask} from './reviewed-robot-action.mjs';
 import {SpeechDeliveryBudget} from './speech-delivery-budget.mjs';
 import {DurableSpeechDeliveryBudget} from './durable-speech-delivery-budget.mjs';
 import {ProviderUsageJournal,MeteredStreamingSpeechProvider} from './provider-usage-journal.mjs';
@@ -1127,6 +1128,10 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
     if(auth.mode!=='local'){send(res,403,{ok:false,error:'LOCAL_AUTH_REQUIRED'});return;}
     send(res,200,{jobs:gateway.list()});return;
   }
+  if(req.method==='GET' && pathname==='/api/voice-action/status'){
+    if(auth.mode!=='local'){send(res,403,{ok:false,error:'LOCAL_AUTH_REQUIRED'});return;}
+    send(res,200,readReviewedRobotTask(core,auth.actor(req),new URL(req.url,`http://${incomingHost}`).searchParams.get('taskId')));return;
+  }
   if(req.method==='GET' && pathname==='/api/state'){send(res,200,core.state());return;}
   if(req.method==='GET' && pathname==='/api/devices'){send(res,200,{devices:[...core.listDevices(),...devices.list()]});return;}
   if(req.method==='GET' && pathname==='/api/profiles'){
@@ -1388,6 +1393,14 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
       }else if(pathname==='/api/devices/capabilities/approve'){
         if(auth.mode!=='local')throw new Error('LOCAL_AUTH_REQUIRED');
         result=await gateway.approve(actor,data.deviceId,data.capabilities);
+      }else if(pathname==='/api/voice-action/preview'){
+        if(auth.mode!=='local')throw Error('LOCAL_AUTH_REQUIRED');
+        result=previewReviewedRobotAction(actor,data);
+      }else if(pathname==='/api/voice-action/execute'){
+        if(auth.mode!=='local')throw Error('LOCAL_AUTH_REQUIRED');
+        // 文本必须由独立的确认入口提交，语音对话路径不自动执行动作。
+        result=executeReviewedRobotAction(core,actor,data);
+        if(result.ok)await store.save(core.snapshot());
       }else if(pathname==='/api/gateway/dispatch'){
         if(auth.mode!=='local')throw new Error('LOCAL_AUTH_REQUIRED');
         result=await gateway.dispatch(actor,data);
