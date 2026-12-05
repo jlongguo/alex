@@ -25,11 +25,14 @@ export function validateVirtualAction(capability,params){
 }
 
 export class DeviceGateway {
-  constructor(file,registry,{clock=()=>Date.now(),freshMs=30_000,timeoutMs=60_000}={}){
+  constructor(file,registry,{clock=()=>Date.now(),freshMs=30_000,timeoutMs=60_000,safety=()=>({locked:false,revision:0})}={}){
     this.store=new JsonStateStore(file);this.registry=registry;this.clock=clock;this.freshMs=freshMs;this.timeoutMs=timeoutMs;
+    this.safety=safety;
     this.jobs=[];this.events=[];this.eventSeq=0;this.listeners=new Map();this.serial=Promise.resolve();
   }
   #exclusive(fn){const op=this.serial.catch(()=>{}).then(fn);this.serial=op.catch(()=>{});return op;}
+  safetyState(){return this.safety();}
+  safetyAllows(revision){const state=this.safetyState();return state.locked===false&&state.revision===revision;}
   async load(){
     const snapshot=await this.store.load();if(!snapshot)return;
     if(snapshot.schemaVersion!==1||!Array.isArray(snapshot.jobs)||snapshot.jobs.length>200)throw new Error('INVALID_GATEWAY_STATE');
@@ -81,7 +84,7 @@ export class DeviceGateway {
   }
   list(){return this.jobs.map(j=>({...j,params:{...j.params}}));}
   forDevice(id){return this.list().filter(j=>j.deviceId===id);}
-  pending(id){return this.forDevice(id).filter(j=>j.status==='queued');}
+  pending(id){return this.forDevice(id).filter(j=>j.status==='queued'&&this.safetyAllows(j.safetyRevision??0));}
   online(id){
     const d=this.registry.get(id);
     const seen=d?.lastSeenAt?Date.parse(d.lastSeenAt):0;
@@ -101,12 +104,14 @@ export class DeviceGateway {
     await this.registry.approve(actor,deviceId,caps);
     return {ok:true,deviceId,approvedCapabilities:caps};
   }
-  async dispatch(actor,{deviceId,capability,params,requestId}){
+  async dispatch(actor,{deviceId,capability,params,requestId},revision=this.safetyState().revision){
     if(actor!=='parent')throw new Error('PARENT_REQUIRED');
     if(!safeString(deviceId,80))throw new Error('INVALID_DEVICE_ID');
     const sanitized=validateVirtualAction(capability,params);
     if(!safeString(requestId,100)||!/^[a-zA-Z0-9_-]{8,100}$/.test(requestId))throw new Error('INVALID_REQUEST_ID');
+    const allowedAtRequest=this.safetyAllows(revision);
     return this.#exclusive(async()=>{
+      if(!allowedAtRequest||!this.safetyAllows(revision))return {ok:false,message:'SIM_SAFETY_INTERLOCK_ACTIVE'};
       const previous=this.jobs.find(j=>j.actor===actor&&j.requestId===requestId);
       if(previous){
         if(previous.deviceId!==deviceId||previous.capability!==capability||!sameJson(previous.params,sanitized))return {ok:false,message:'IDEMPOTENCY_CONFLICT'};
@@ -117,22 +122,48 @@ export class DeviceGateway {
       if(!device.capabilities.includes(capability))return {ok:false,message:'DEVICE_CAPABILITY_NOT_APPROVED'};
       if(!this.online(deviceId))return {ok:false,message:'DEVICE_OFFLINE'};
       if(capability==='sim.navigation.goto'&&this.jobs.some(j=>j.deviceId===deviceId&&j.capability===capability&&!terminal.has(j.status)))return {ok:false,message:'DEVICE_NAVIGATION_BUSY'};
+      // 活动任务不能被有界历史淘汰，否则停止事件和结果关联会丢失。
+      if(this.jobs.length>=200&&!this.jobs.some(j=>terminal.has(j.status)))return {ok:false,message:'GATEWAY_CAPACITY_REACHED'};
       const now=this.clock();
-      const job={id:`job-${randomUUID()}`,actor,deviceId,capability,params:sanitized,requestId,status:'queued',createdMs:now,createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),reason:null};
-      this.jobs.unshift(job);if(this.jobs.length>200)this.jobs.length=200;
+      const job={id:`job-${randomUUID()}`,actor,deviceId,capability,params:sanitized,requestId,safetyRevision:revision,status:'queued',createdMs:now,createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),reason:null};
+      this.jobs.unshift(job);if(this.jobs.length>200)this.jobs.splice(this.jobs.findLastIndex(j=>terminal.has(j.status)),1);
       this.#record('job.queued',job);
-      await this.save();this.#notify(deviceId,{type:'job.queued',job});
+      await this.save();
+      // 落盘等待期间可能急停；过期任务绝不能作为新任务通知设备。
+      if(!this.safetyAllows(revision)){
+        this.#stopJobs([job],'Simulation safety interlock changed');await this.save();
+        return {ok:false,message:'SIM_SAFETY_INTERLOCK_ACTIVE'};
+      }
+      this.#notify(deviceId,{type:'job.queued',job});
       return {ok:true,message:'Virtual device task queued',job:{...job}};
     });
   }
+  #stopJobs(jobs,reason){
+    const changed=jobs.filter(j=>!terminal.has(j.status));
+    for(const job of changed){
+      job.status='stopped';job.reason=reason;job.updatedAt=new Date(this.clock()).toISOString();
+      this.#record('job.stopped',job);this.#notify(job.deviceId,{type:'job.stopped',job});
+    }
+    return changed.length;
+  }
+  // 与 dispatch 使用同一串行队列，急停时所有未终结模拟工作停止。
+  stopForSafety(){return this.#exclusive(async()=>{
+    const count=this.#stopJobs(this.jobs,'Simulation safety interlock active');
+    await this.save();return count;
+  });}
+  stopDisconnected(deviceId){return this.#exclusive(async()=>{
+    const count=this.#stopJobs(this.jobs.filter(j=>j.deviceId===deviceId),'Device stream disconnected; no replay');
+    if(count)await this.save();return count;
+  });}
   async #assertFreshFeedback(job){
     // A stale heartbeat or expired task must not produce new success
     // evidence just because the scheduled housekeeping tick has not run.
+    const unsafe=!this.safetyAllows(job.safetyRevision??0);
     const stale=!this.online(job.deviceId);
     const timedOut=this.clock()-job.createdMs>this.timeoutMs;
-    if(!stale&&!timedOut)return true;
+    if(!unsafe&&!stale&&!timedOut)return true;
     job.status='stopped';
-    job.reason=stale?'Device disconnected or heartbeat stale':'Gateway task timed out';
+    job.reason=unsafe?'Simulation safety interlock changed':stale?'Device disconnected or heartbeat stale':'Gateway task timed out';
     job.updatedAt=new Date(this.clock()).toISOString();
     this.#record('job.stopped',job);
     await this.save();
@@ -256,8 +287,8 @@ export class DeviceGateway {
     return this.#exclusive(async()=>{
       const now=this.clock(),ts=new Date(now).toISOString();let changed=0;
       for(const job of this.jobs.filter(j=>!terminal.has(j.status))){
-        if(now-job.createdMs>this.timeoutMs || !this.online(job.deviceId)){
-          job.status='stopped';job.reason=!this.online(job.deviceId)?'Device disconnected or heartbeat stale':'Gateway task timed out';job.updatedAt=ts;changed++;
+        if(!this.safetyAllows(job.safetyRevision??0)||now-job.createdMs>this.timeoutMs || !this.online(job.deviceId)){
+          job.status='stopped';job.reason=!this.safetyAllows(job.safetyRevision??0)?'Simulation safety interlock changed':!this.online(job.deviceId)?'Device disconnected or heartbeat stale':'Gateway task timed out';job.updatedAt=ts;changed++;
           this.#record('job.stopped',job);
           this.#notify(job.deviceId,{type:'job.stopped',job});
         }
@@ -272,7 +303,12 @@ export class DeviceGateway {
     if(listeners.size>=3)throw new Error('DEVICE_CONNECTION_LIMIT');
     listeners.add(res);
     res.write(`event: ready\ndata: ${JSON.stringify({deviceId,pending:this.pending(deviceId)})}\n\n`);
-    return ()=>{listeners.delete(res);if(!listeners.size)this.listeners.delete(deviceId);};
+    return ()=>{
+      listeners.delete(res);
+      if(listeners.size||this.listeners.get(deviceId)!==listeners)return;
+      this.listeners.delete(deviceId);
+      return this.stopDisconnected(deviceId);
+    };
   }
   #notify(id,message){
     const frame=`event: gateway-event\ndata: ${JSON.stringify(message)}\n\n`;

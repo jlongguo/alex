@@ -110,11 +110,13 @@ export class PlanOrchestrator {
     const busy=new Set(this.gateway.list().filter(j=>['queued','running'].includes(j.status)).map(j=>j.deviceId));
     return this.registry.list().filter(d=>!d.revoked&&(!preferred||d.id===preferred)&&this.gateway.online(d.id)&&required.every(c=>d.capabilities.includes(c))&&!busy.has(d.id)&&!this.busyDevice(d.id)&&!this.plans.some(p=>p.deviceId===d.id&&p.status==='running')).sort((a,b)=>a.id.localeCompare(b.id))[0]?.id??null;
   }
-  async start(actor,{templateId,deviceId,requestId}={}){
+  safetyState(){return this.gateway.safetyState?.()??{locked:false,revision:0};}
+  async start(actor,{templateId,deviceId,requestId}={},safety=this.safetyState()){
     if(actor!=='parent')throw new Error('PARENT_REQUIRED');
     if(!Object.hasOwn(PLAN_TEMPLATES,templateId))throw new Error('INVALID_PLAN_TEMPLATE');
     if(!requestValid(requestId))throw new Error('INVALID_REQUEST_ID');
     return this.#exclusive(async()=>{
+      if(safety.locked||this.gateway.safetyAllows?.(safety.revision)===false)return {ok:false,message:'SIM_SAFETY_INTERLOCK_ACTIVE'};
       const prior=this.plans.find(p=>p.requestId===requestId);
       if(prior)return prior.templateId===templateId&&prior.requestedDeviceId===(deviceId??null)?{ok:true,plan:clone(prior),duplicate:true}:{ok:false,message:'IDEMPOTENCY_CONFLICT'};
       if(this.plans.length>=this.maxPlans&&!this.plans.some(p=>terminal.has(p.status)))return {ok:false,message:'PLAN_CAPACITY_REACHED'};
@@ -126,7 +128,7 @@ export class PlanOrchestrator {
         if(!m||!m.enabled||!m.allowedActors.includes(actor))return {ok:false,message:'SKILL_UNAVAILABLE'};
       }
       const now=this.clock(),timestamp=new Date(now).toISOString();
-      const p={id:`plan-${randomUUID()}`,templateId,deviceId:chosen,requestedDeviceId:deviceId??null,requestId,actor,status:'running',reason:null,createdMs:now,createdAt:timestamp,updatedAt:timestamp,steps:nodes.map(n=>({id:n.id,kind:n.kind,status:'pending',dependsOn:n.dependsOn,jobId:null}))};
+      const p={id:`plan-${randomUUID()}`,templateId,deviceId:chosen,requestedDeviceId:deviceId??null,requestId,actor,safetyRevision:safety.revision,status:'running',reason:null,createdMs:now,createdAt:timestamp,updatedAt:timestamp,steps:nodes.map(n=>({id:n.id,kind:n.kind,status:'pending',dependsOn:n.dependsOn,jobId:null}))};
       this.plans.unshift(p);if(this.plans.length>this.maxPlans)this.plans.splice(this.plans.findLastIndex(x=>terminal.has(x.status)),1);
       const e=this.#emit(p,'plan.created');
       await this.#saveAndBroadcast([e]);
@@ -147,6 +149,7 @@ export class PlanOrchestrator {
   async #advance(p){
     // Only one outstanding external action per plan; dependencies are checked after each device response.
     while(p.status==='running'){
+      if(this.gateway.safetyAllows?.(p.safetyRevision??0)===false){await this.#finish(p,'stopped','Simulation safety interlock changed');return;}
       const nodes=PLAN_TEMPLATES[p.templateId];
       const step=p.steps.find(s=>s.status==='pending'&&s.dependsOn.every(d=>p.steps.find(x=>x.id===d)?.status==='succeeded'));
       if(!step){
@@ -164,8 +167,8 @@ export class PlanOrchestrator {
         await this.#saveAndBroadcast([this.#emit(p,'step.started',step.id)]);
         try{
           const params=spec.capability==='audio.output'?{text:(this.outputs.get(p.id)??'Ready.').slice(0,200)}:spec.params;
-          const r=await this.gateway.dispatch('parent',{deviceId:p.deviceId,capability:spec.capability,params,requestId:`${p.id}-${step.id}`});
-          if(!r.ok){await this.#finish(p,'failed',r.message);return;}
+          const r=await this.gateway.dispatch('parent',{deviceId:p.deviceId,capability:spec.capability,params,requestId:`${p.id}-${step.id}`},p.safetyRevision??0);
+          if(!r.ok){await this.#finish(p,r.message==='SIM_SAFETY_INTERLOCK_ACTIVE'?'stopped':'failed',r.message);return;}
           step.jobId=r.job.id;
           await this.#saveAndBroadcast([this.#emit(p,'step.dispatched',step.id)]);
         }catch(e){await this.#finish(p,'failed',e instanceof Error?e.message:'DISPATCH_FAILED');}
@@ -182,16 +185,24 @@ export class PlanOrchestrator {
         await this.#finish(p,'stopped','Skill permission revoked');return;
       }
       step.status='running';await this.#saveAndBroadcast([this.#emit(p,'step.started',step.id)]);
+      // skill.started 落盘时可能急停，不能继续调用技能。
+      if(this.gateway.safetyAllows?.(p.safetyRevision??0)===false){await this.#finish(p,'stopped','Simulation safety interlock changed');return;}
       const result=this.skills.invoke(spec.skillId,p.actor);
       if(!result.ok){await this.#finish(p,'failed',result.message);return;}
       this.outputs.set(p.id,result.message.slice(0,200));step.status='succeeded';
       await this.#saveAndBroadcast([this.#emit(p,'step.succeeded',step.id)]);
     }
   }
+  stopForSafety(){return this.#exclusive(async()=>{
+    let count=0;
+    for(const p of this.plans.filter(x=>x.status==='running')){await this.#finish(p,'stopped','Simulation safety interlock active');count++;}
+    await this.store.flush();return count;
+  });}
   async tick(){
     return this.#exclusive(async()=>{
       const jobs=new Map(this.gateway.list().map(j=>[j.id,j]));
       for(const p of this.plans.filter(x=>x.status==='running')){
+        if(this.gateway.safetyAllows?.(p.safetyRevision??0)===false){await this.#finish(p,'stopped','Simulation safety interlock changed');continue;}
         if(this.clock()-p.createdMs>this.timeoutMs){
           await this.#cancelJobs(p,jobs);await this.#finish(p,'stopped','Plan timeout');continue;
         }
