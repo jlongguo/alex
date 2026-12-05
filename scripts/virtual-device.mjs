@@ -20,7 +20,10 @@ if(backend==='ros2'){
   nav=new Nav2SimulationBridge({simulationOnly:true});
 }else nav=new GridNavigationBridge({stepDelayMs:Number(process.env.ALEX_SIM_STEP_MS??25),obstaclePresent:process.env.ALEX_SIM_OBSTACLE==='1'});
 
-let stopping=false;const processed=new Set(),running=new Set(),cancelled=new Set();
+let stopping=false,streamController=null,activeNavigationId=null;const processed=new Set(),running=new Set(),cancelled=new Set();
+// 连接丢失时停止当前执行，绝不把重连当作恢复旧任务的许可。
+function cancelActive(){for(const id of running)cancelled.add(id);}
+function abortStream(){cancelActive();streamController?.abort();}
 async function request(path,method='GET',payload){
   const r=await fetch(new URL(path,endpoint),{method,headers:{...bearer,...(payload?{'Content-Type':'application/json'}:{})},body:payload?JSON.stringify(payload):undefined,signal:AbortSignal.timeout(8000)});
   const result=await r.json();if(!r.ok)throw new Error(result.error||result.message||`HTTP_${r.status}`);return result;
@@ -31,9 +34,15 @@ async function run(job){
   running.add(job.id);
   try{
     const started=await request('/api/gateway/result','POST',{deviceId,jobId:job.id,status:'running'});
-    if(!started.ok)return;
+    // 已由另一条连接确认 running 的任务不重新执行。
+    if(!started.ok||started.duplicate||stopping||cancelled.has(job.id))return;
     console.log(`[virtual] ${job.capability}: ${JSON.stringify(job.params)}`);
     if(job.capability==='sim.navigation.goto'){
+      // 旧导航取消尚未退出时，不允许同一 nav bridge 执行第二个目标。
+      if(activeNavigationId!==null){
+        await request('/api/gateway/result','POST',{deviceId,jobId:job.id,status:'failed',reason:'Previous simulation navigation still stopping'});return;
+      }
+      activeNavigationId=job.id;
       const outcome=await nav.navigate(job.params.destination,{
         isCancelled:()=>stopping||cancelled.has(job.id),
         onFeedback:async feedback=>{
@@ -59,17 +68,22 @@ async function run(job){
     }else throw new Error('UNSUPPORTED_VIRTUAL_CAPABILITY');
     if(cancelled.has(job.id)||stopping)return;
     const finished=await request('/api/gateway/result','POST',{deviceId,jobId:job.id,status:'succeeded'});
-    if(finished.ok){processed.add(job.id);console.log(`[virtual] completed ${job.id}`);}
+    if(finished.ok){processed.add(job.id);if(processed.size>256)processed.delete(processed.values().next().value);console.log(`[virtual] completed ${job.id}`);}
   }catch(e){if(!stopping){console.error('[virtual] task:',e.message);try{await request('/api/gateway/result','POST',{deviceId,jobId:job.id,status:'failed',reason:'Navigation simulation error'});}catch{}}}
-  finally{running.delete(job.id);}
+  finally{if(activeNavigationId===job.id)activeNavigationId=null;running.delete(job.id);cancelled.delete(job.id);}
 }
 async function receive(){
   const url=new URL(`/api/gateway/stream?deviceId=${encodeURIComponent(deviceId)}`,endpoint);
-  const r=await fetch(url,{headers:bearer});if(!r.ok)throw new Error(`STREAM_HTTP_${r.status}`);
-  let buffer='',event='';
+  const controller=new AbortController();streamController=controller;
+  let watchdog;const arm=()=>{clearTimeout(watchdog);watchdog=setTimeout(()=>controller.abort(),25000);};
+  arm();
+  try{
+  const r=await fetch(url,{headers:bearer,signal:controller.signal});if(!r.ok)throw new Error(`STREAM_HTTP_${r.status}`);
+  let buffer='',event='';const decoder=new TextDecoder();
   for await (const data of r.body){
-    if(stopping)break;
-    buffer+=new TextDecoder().decode(data,{stream:true});
+    arm();
+    if(stopping||controller.signal.aborted)break;
+    buffer+=decoder.decode(data,{stream:true});
     if(buffer.length>64_000)throw new Error('INVALID_STREAM_FRAME');
     const lines=buffer.split('\n');buffer=lines.pop()??'';
     for(const line of lines){
@@ -79,11 +93,12 @@ async function receive(){
       if(event==='ready')for(const job of message.pending??[])void run(job);
       if(event==='gateway-event'){
         if(message.type==='job.queued')void run(message.job);
-        if(message.type==='job.cancelled'&&message.job)cancelled.add(message.job.id);
+        if(['job.cancelled','job.stopped'].includes(message.type)&&message.job&&running.has(message.job.id))cancelled.add(message.job.id);
         if(message.type==='device.revoked')throw new Error('DEVICE_REVOKED');
       }
     }
   }
+  }finally{clearTimeout(watchdog);cancelActive();if(streamController===controller)streamController=null;}
 }
 process.on('SIGINT',()=>{stopping=true;process.exit(0);});
 process.on('SIGTERM',()=>{stopping=true;process.exit(0);});
@@ -105,7 +120,7 @@ await assertLocalFamilyServer();
 await request('/api/devices/capabilities','POST',{deviceId,capabilities:caps,protocolVersion:3});
 await heartbeat();
 console.log(`[virtual] ${deviceId} connected; navigation backend=${backend}; waiting for parent capability approval`);
-const timer=setInterval(()=>heartbeat().catch(e=>console.error('[virtual] heartbeat:',e.message)),10000);
+const timer=setInterval(()=>heartbeat().catch(e=>{abortStream();console.error('[virtual] heartbeat:',e.message);}),10000);
 try{
   while(!stopping){
     try{await heartbeat();await receive();}

@@ -109,13 +109,14 @@ export class PlanProposals {
   }
   async approve(actor,id){
     if(actor!=='parent')throw new Error('PARENT_REQUIRED');
+    const safety=this.plans.safetyState?.();
     return this.#exclusive(async()=>{
       await this.#expire();const p=this.proposals.find(x=>x.id===id);if(!p)throw new Error('UNKNOWN_PROPOSAL');
       if(p.status!=='pending')return {ok:false,message:'PROPOSAL_NOT_PENDING'};
       // Save first. If the server dies during approval, no command is replayed automatically.
       p.status='executing';this.#event(p,'proposal.approval_started');await this.#save();
       let result;
-      try{result=await this.plans.start('parent',{templateId:p.templateId,deviceId:p.deviceId??undefined,requestId:`approve_${p.id.slice(9)}`});}
+      try{result=await this.plans.start('parent',{templateId:p.templateId,deviceId:p.deviceId??undefined,requestId:`approve_${p.id.slice(9)}`},safety);}
       catch{result={ok:false,message:'PLAN_START_FAILED'};}
       if(result.ok){p.status='approved';p.planId=result.plan?.id??null;this.#event(p,'proposal.approved');}
       else{p.status='failed';p.reason=typeof result.message==='string'?result.message.slice(0,100):'PLAN_START_FAILED';this.#event(p,'proposal.failed');}

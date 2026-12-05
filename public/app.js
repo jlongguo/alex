@@ -44,7 +44,7 @@ function render(s){mapDraw(s);$('device-count').innerHTML='1 <sub>台</sub>';$('
  const robot=s.robot;const active=s.tasks.find(t=>t.id===s.activeTaskId);const latest=s.tasks[0];
  $('battery').textContent=Math.round(robot.battery)+'%';$('position').textContent=`(${robot.x.toFixed(1)}, ${robot.y.toFixed(1)})`; $('active-task').textContent=active?labels[active.destination]:(latest?.status==='succeeded'?'已完成':'空闲');
  $('safety-state').textContent=robot.emergencyStopped?'急停锁定':robot.obstaclePresent?'障碍物存在':'正常';$('safety-state').style.color=robot.emergencyStopped?'#c4564b':'';
- $('global-safety-state').textContent=robot.emergencyStopped?'模拟急停锁定':robot.obstaclePresent?'检测到模拟障碍物':'模拟状态正常';
+ $('global-safety-state').textContent=robot.emergencyStopped?'全局模拟急停锁定':robot.obstaclePresent?'检测到模拟障碍物':'模拟状态正常';
  const moving=robot.movement==='moving';$('motion-pill').textContent=robot.emergencyStopped?'⛔ 急停':moving?'↗ 移动中':'● 待命';$('motion-pill').className='pill '+(robot.emergencyStopped?'':moving?'green':'green');
  const p=active?.progress ?? (latest?.status==='succeeded'?100:0);$('progress-value').textContent=p+'%';$('progress-bar').style.width=p+'%';
  $('btn-reset').disabled=!robot.emergencyStopped;$('obstacle').checked=robot.obstaclePresent;
@@ -2147,7 +2147,7 @@ $('reviewed-robot-stop').addEventListener('click',async()=>{
  try{
   await api('/api/safety/stop',{});
   if(epoch!==reviewedUiEpoch)return;
-  reviewedStatus('本地模拟急停已获服务端确认；仅家长可解除。');await refresh();
+  reviewedStatus('全局模拟急停已获服务端确认；模拟任务已停止，非物理急停。');await refresh();
  }catch(error){if(epoch===reviewedUiEpoch)reviewedStatus('急停未获确认：'+error.message);}
 });
 $('reviewed-robot-cancel').addEventListener('click',async()=>{

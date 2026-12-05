@@ -133,7 +133,9 @@ const speechPlayback=speechStreamProvider
    authorizeDelivery:principal=>audioAllowed(principal,'tts')}):null;
 const learningPlans=new LearningPlans(
   process.env.ALEX_LEARNING_PLANS_FILE??resolve(appDir,'.local','learning-plans.json'));
-const gateway=new DeviceGateway(process.env.GATEWAY_FILE??resolve(appDir,'.local','gateway.json'),devices);
+const gateway=new DeviceGateway(process.env.GATEWAY_FILE??resolve(appDir,'.local','gateway.json'),devices,{
+ safety:()=>({locked:core.robot.getState().emergencyStopped,revision:core.reviewSafetyRevision()})
+});
 const deviceStreamClients=new Set();
 const agentMemoryEnabled=process.env.AGENT_MEMORY_CONTEXT==='1';
 // Real AI requires explicit model, endpoint, key; default remains offline deterministic rules.
@@ -311,7 +313,16 @@ async function body(req,maxBytes=8192) {
   catch {throw new Error('INVALID_JSON');}
 }
 
+// HomeCore 唯一持有急停状态。同步事件立即锁住派发，随后等待各持久化队列收敛。
+let safetyDrain=Promise.resolve();
 core.subscribe(e => {
+  if(e.type==='robot.state'&&e.message==='Emergency stop latched'){
+    const tasks=[store.save(core.snapshot()),gateway.stopForSafety(),workflows.stopForSafety(),plans.stopForSafety()];
+    safetyDrain=Promise.allSettled(tasks).then(results=>{
+      if(results.some(result=>result.status==='rejected'))throw Error('SIM_SAFETY_PERSISTENCE_FAILED');
+    });
+    safetyDrain.catch(error=>console.error('Simulation safety stop:',error.message));
+  }
   schedulePersist();
   const line=`id: ${e.seq}\nevent: home-event\ndata: ${JSON.stringify(e)}\n\n`;
   for(const res of clients)try{res.write(line);}catch{clients.delete(res);}
@@ -443,7 +454,7 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
     res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no'});
     const detach=gateway.attach(deviceId,token,res);deviceStreamClients.add(res);
     const keepAlive=setInterval(()=>{if(!devices.authenticate(deviceId,token)){res.end();return;}try{res.write(': heartbeat\n\n');}catch{res.end();}},10000);
-    req.on('close',()=>{clearInterval(keepAlive);detach();deviceStreamClients.delete(res);});return;
+    req.on('close',()=>{clearInterval(keepAlive);Promise.resolve(detach()).catch(error=>console.error('Gateway disconnect:',error.message));deviceStreamClients.delete(res);});return;
   }
   if(req.method==='POST' && pathname==='/api/devices/heartbeat'){
     const data=await body(req);
@@ -1401,7 +1412,7 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
         if(auth.mode!=='local')throw Error('LOCAL_AUTH_REQUIRED');
         // 文本必须由独立的确认入口提交，语音对话路径不自动执行动作。
         result=reviewedRobotActions.execute(core,actor,auth.reviewSessionBinding(req),data);
-        if(result.ok)await store.save(core.snapshot());
+        if(result.ok){await store.save(core.snapshot());if(result.emergencyStopped===true)await safetyDrain;}
       }else if(pathname==='/api/gateway/dispatch'){
         if(auth.mode!=='local')throw new Error('LOCAL_AUTH_REQUIRED');
         result=await gateway.dispatch(actor,data);
@@ -1513,6 +1524,10 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
           case '/api/command': {
             // Recognize a small allowlist of composite commands before the legacy single-action classifier.
             // Role binding comes from the verified session; no model-generated workflow JSON is trusted.
+            // 明确急停不等待模型，也不被复合工作流解析截获。
+            if(typeof data.text==='string'&&/^(?:停止|急停|立即停止|紧急停止|stop|emergency stop)[。.!！]?$/i.test(data.text.trim())){
+              result=core.emergencyStop(actor);await safetyDrain;break;
+            }
             if(parseWorkflowCommand(data.text)){
               if(auth.mode!=='local')throw new Error('LOCAL_AUTH_REQUIRED');
               result=await workflows.startCommand(actor,{text:data.text,deviceId:data.deviceId,requestId:data.requestId});
@@ -1524,19 +1539,27 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
               // The model only proposes an intent; it never controls arbitrary hardware.
               if(actor!=='parent')throw new Error('PARENT_REQUIRED');
               if(typeof data.text!=='string'||!data.text.trim()||data.text.length>500)throw new Error('INVALID_COMMAND');
+              const safety=gateway.safetyState(),connectionRevision=gateway.connectionRevision(data.deviceId);
+              if(safety.locked){result={ok:false,message:'SIM_SAFETY_INTERLOCK_ACTIVE'};break;}
               let proposal;
               try{proposal=validateProposal(await provider.propose(data.text,agentMemoryEnabled?memory.forAgent(actor):[]));}
               catch{result={ok:false,message:'Agent proposal invalid; no device action issued'};break;}
               if(proposal.type!=='navigate'){result={ok:false,message:'Only virtual navigation is supported for remote simulated devices'};break;}
-              result=await gateway.dispatch(actor,{deviceId:data.deviceId,capability:'sim.navigation.goto',params:{destination:proposal.destination},requestId:data.requestId});
+              result=await gateway.dispatch(actor,{deviceId:data.deviceId,capability:'sim.navigation.goto',params:{destination:proposal.destination},requestId:data.requestId},safety.revision,connectionRevision);
               break;
             }
-            result=await core.commandAsync(data.text,actor,data.requestId,agentMemoryEnabled?memory.forAgent(actor):[]);break;
+            result=await core.commandAsync(data.text,actor,data.requestId,agentMemoryEnabled?memory.forAgent(actor):[]);
+            if(core.robot.getState().emergencyStopped)await safetyDrain;break;
           }
           case '/api/tasks': result=core.navigate(trusted);break;
           case '/api/tasks/cancel': result=core.cancel(data.taskId,actor);break;
-          case '/api/safety/stop': result=core.emergencyStop(actor);break;
-          case '/api/safety/reset': result=core.resetEmergencyStop(actor);break;
+          case '/api/safety/stop': result=core.emergencyStop(actor);await safetyDrain;break;
+          case '/api/safety/reset': {
+            if(actor!=='parent'){result=core.resetEmergencyStop(actor);break;}
+            const revision=core.reviewSafetyRevision();await safetyDrain;
+            if(revision!==core.reviewSafetyRevision()){result={ok:false,message:'SIM_SAFETY_INTERLOCK_CHANGED'};break;}
+            result=core.resetEmergencyStop(actor);break;
+          }
           case '/api/environment': result=core.setObstacle(data.obstaclePresent,actor);break;
           case '/api/skills/invoke': {
             result=core.invokeSkill(data.id,actor);
@@ -1608,6 +1631,7 @@ function shutdown(){
   realtimeSessions?.cancel('parent');
   clearInterval(audioSweepTimer);clearInterval(gatewayTimer);clearInterval(workflowTimer);clearInterval(planTimer);for(const r of deviceStreamClients)try{r.end();}catch{}clearInterval(tickTimer);clearInterval(keepAliveTimer);clearTimeout(persistTimer);for(const res of clients)res.end();server.close(async()=>{
   try{
+    await safetyDrain;
     await store.save(core.snapshot());
     // 放行下一实例前必须确保 Skill 注册表、信任库及两套 WAL 无待落盘写入。
     await Promise.all([
