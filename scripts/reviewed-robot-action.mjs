@@ -131,11 +131,17 @@ export class ReviewedRobotActionReviews {
    return structuredClone(record.completedStop.result);
   }
   if(record.revision!==core.reviewSafetyRevision())fail('INVALID_REVIEWED_ACTION_STALE_REVIEW');
+  if(record.completedTaskId){
+   // 确认凭据只能产生一个任务。即便原任务已被历史上限淘汰，也不可重新下发。
+   const {task}=readReviewedRobotTask(core,actor,record.completedTaskId);
+   return {ok:true,intent:record.intent,task,message:task.message,...flags};
+  }
   const result=executeReviewedRobotAction(core,actor,{text:data.text,
    confirmedIntent:data.confirmedIntent,requestId:data.requestId});
   if(result.ok&&record.intent==='stop')
    record.completedStop={revision:core.reviewSafetyRevision(),result:structuredClone(result)};
-  // 保留同一导航凭据至 TTL：网络响应丢失时由 HomeCore requestId 幂等返回原任务。
+  else if(result.ok&&result.task)
+   record.completedTaskId=result.task.id;
   return result;
  }
 }

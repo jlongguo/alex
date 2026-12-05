@@ -117,3 +117,22 @@ test('R83 未锁定时重复 reset 不改变正在执行的模拟运动',()=>{
  assert.equal(core.state().activeTaskId,first.task.id);
  assert.equal(core.state().robot.movement,'moving');
 });
+
+test('R83 已执行的确认只读取原任务，任务历史淘汰后也不得重复下发',()=>{
+ const core=new HomeCore(),reviews=new ReviewedRobotActionReviews();
+ const data=confirmed('去书桌',reviews.preview(core,'parent',binding,{text:'去书桌'}));
+ const first=reviews.execute(core,'parent',binding,data);
+ const next=executeReviewedRobotAction(core,'parent',cmd('去客厅','navigate:sofa','r83-next-0001'));
+ assert.equal(reviews.execute(core,'parent',binding,data).task.status,'cancelled');
+ assert.equal(core.state().activeTaskId,next.task.id);
+ // 使用真实 HomeCore 的 100 项历史上限，验证幂等记录淘汰后仍拒绝重放。
+ for(let i=0;i<100;i++){
+  const outcome=core.navigate({actor:'parent',capability:'navigation.goto',
+   params:{destination:i%2?'study_desk':'sofa'},requestId:'r83-evict-'+i});
+  assert.equal(outcome.ok,true);
+ }
+ assert.equal(core.listTasks().some(task=>task.id===first.task.id),false);
+ const before=core.state().activeTaskId;
+ assert.throws(()=>reviews.execute(core,'parent',binding,data),/UNKNOWN_REVIEWED_ACTION_TASK/);
+ assert.equal(core.state().activeTaskId,before);
+});
