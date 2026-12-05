@@ -20,7 +20,7 @@ if(backend==='ros2'){
   nav=new Nav2SimulationBridge({simulationOnly:true});
 }else nav=new GridNavigationBridge({stepDelayMs:Number(process.env.ALEX_SIM_STEP_MS??25),obstaclePresent:process.env.ALEX_SIM_OBSTACLE==='1'});
 
-let stopping=false,streamController=null;const processed=new Set(),running=new Set(),cancelled=new Set();
+let stopping=false,streamController=null,activeNavigationId=null;const processed=new Set(),running=new Set(),cancelled=new Set();
 // 连接丢失时停止当前执行，绝不把重连当作恢复旧任务的许可。
 function cancelActive(){for(const id of running)cancelled.add(id);}
 function abortStream(){cancelActive();streamController?.abort();}
@@ -38,6 +38,11 @@ async function run(job){
     if(!started.ok||started.duplicate||stopping||cancelled.has(job.id))return;
     console.log(`[virtual] ${job.capability}: ${JSON.stringify(job.params)}`);
     if(job.capability==='sim.navigation.goto'){
+      // 旧导航取消尚未退出时，不允许同一 nav bridge 执行第二个目标。
+      if(activeNavigationId!==null){
+        await request('/api/gateway/result','POST',{deviceId,jobId:job.id,status:'failed',reason:'Previous simulation navigation still stopping'});return;
+      }
+      activeNavigationId=job.id;
       const outcome=await nav.navigate(job.params.destination,{
         isCancelled:()=>stopping||cancelled.has(job.id),
         onFeedback:async feedback=>{
@@ -65,7 +70,7 @@ async function run(job){
     const finished=await request('/api/gateway/result','POST',{deviceId,jobId:job.id,status:'succeeded'});
     if(finished.ok){processed.add(job.id);if(processed.size>256)processed.delete(processed.values().next().value);console.log(`[virtual] completed ${job.id}`);}
   }catch(e){if(!stopping){console.error('[virtual] task:',e.message);try{await request('/api/gateway/result','POST',{deviceId,jobId:job.id,status:'failed',reason:'Navigation simulation error'});}catch{}}}
-  finally{running.delete(job.id);cancelled.delete(job.id);}
+  finally{if(activeNavigationId===job.id)activeNavigationId=null;running.delete(job.id);cancelled.delete(job.id);}
 }
 async function receive(){
   const url=new URL(`/api/gateway/stream?deviceId=${encodeURIComponent(deviceId)}`,endpoint);

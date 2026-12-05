@@ -128,7 +128,7 @@ export class PlanOrchestrator {
         if(!m||!m.enabled||!m.allowedActors.includes(actor))return {ok:false,message:'SKILL_UNAVAILABLE'};
       }
       const now=this.clock(),timestamp=new Date(now).toISOString();
-      const p={id:`plan-${randomUUID()}`,templateId,deviceId:chosen,requestedDeviceId:deviceId??null,requestId,actor,safetyRevision:safety.revision,status:'running',reason:null,createdMs:now,createdAt:timestamp,updatedAt:timestamp,steps:nodes.map(n=>({id:n.id,kind:n.kind,status:'pending',dependsOn:n.dependsOn,jobId:null}))};
+      const p={id:`plan-${randomUUID()}`,templateId,deviceId:chosen,requestedDeviceId:deviceId??null,requestId,actor,safetyRevision:safety.revision,connectionRevision:this.gateway.connectionRevision?.(chosen)??0,status:'running',reason:null,createdMs:now,createdAt:timestamp,updatedAt:timestamp,steps:nodes.map(n=>({id:n.id,kind:n.kind,status:'pending',dependsOn:n.dependsOn,jobId:null}))};
       this.plans.unshift(p);if(this.plans.length>this.maxPlans)this.plans.splice(this.plans.findLastIndex(x=>terminal.has(x.status)),1);
       const e=this.#emit(p,'plan.created');
       await this.#saveAndBroadcast([e]);
@@ -150,6 +150,7 @@ export class PlanOrchestrator {
     // Only one outstanding external action per plan; dependencies are checked after each device response.
     while(p.status==='running'){
       if(this.gateway.safetyAllows?.(p.safetyRevision??0)===false){await this.#finish(p,'stopped','Simulation safety interlock changed');return;}
+      if(this.gateway.connectionAllows?.(p.deviceId,p.connectionRevision??0)===false){await this.#finish(p,'stopped','Device connection changed');return;}
       const nodes=PLAN_TEMPLATES[p.templateId];
       const step=p.steps.find(s=>s.status==='pending'&&s.dependsOn.every(d=>p.steps.find(x=>x.id===d)?.status==='succeeded'));
       if(!step){
@@ -167,7 +168,7 @@ export class PlanOrchestrator {
         await this.#saveAndBroadcast([this.#emit(p,'step.started',step.id)]);
         try{
           const params=spec.capability==='audio.output'?{text:(this.outputs.get(p.id)??'Ready.').slice(0,200)}:spec.params;
-          const r=await this.gateway.dispatch('parent',{deviceId:p.deviceId,capability:spec.capability,params,requestId:`${p.id}-${step.id}`},p.safetyRevision??0);
+          const r=await this.gateway.dispatch('parent',{deviceId:p.deviceId,capability:spec.capability,params,requestId:`${p.id}-${step.id}`},p.safetyRevision??0,p.connectionRevision??0);
           if(!r.ok){await this.#finish(p,r.message==='SIM_SAFETY_INTERLOCK_ACTIVE'?'stopped':'failed',r.message);return;}
           step.jobId=r.job.id;
           await this.#saveAndBroadcast([this.#emit(p,'step.dispatched',step.id)]);
@@ -187,6 +188,7 @@ export class PlanOrchestrator {
       step.status='running';await this.#saveAndBroadcast([this.#emit(p,'step.started',step.id)]);
       // skill.started 落盘时可能急停，不能继续调用技能。
       if(this.gateway.safetyAllows?.(p.safetyRevision??0)===false){await this.#finish(p,'stopped','Simulation safety interlock changed');return;}
+      if(this.gateway.connectionAllows?.(p.deviceId,p.connectionRevision??0)===false){await this.#finish(p,'stopped','Device connection changed');return;}
       const result=this.skills.invoke(spec.skillId,p.actor);
       if(!result.ok){await this.#finish(p,'failed',result.message);return;}
       this.outputs.set(p.id,result.message.slice(0,200));step.status='succeeded';
@@ -203,6 +205,7 @@ export class PlanOrchestrator {
       const jobs=new Map(this.gateway.list().map(j=>[j.id,j]));
       for(const p of this.plans.filter(x=>x.status==='running')){
         if(this.gateway.safetyAllows?.(p.safetyRevision??0)===false){await this.#finish(p,'stopped','Simulation safety interlock changed');continue;}
+        if(this.gateway.connectionAllows?.(p.deviceId,p.connectionRevision??0)===false){await this.#finish(p,'stopped','Device connection changed');continue;}
         if(this.clock()-p.createdMs>this.timeoutMs){
           await this.#cancelJobs(p,jobs);await this.#finish(p,'stopped','Plan timeout');continue;
         }

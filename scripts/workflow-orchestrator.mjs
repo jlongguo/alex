@@ -72,12 +72,12 @@ export class WorkflowOrchestrator {
       const manifest=this.skills.list().find(s=>s.id===WORKFLOW_RECIPES[recipe].skillId);
       if(!manifest||!manifest.enabled||!manifest.allowedActors.includes(actor))return {ok:false,message:'SKILL_UNAVAILABLE'};
       const now=this.clock(),iso=new Date(now).toISOString();
-      const w={id:`wf-${randomUUID()}`,requestId:externalRequestId,recipe,deviceId:chosen,requestedDeviceId:deviceId??null,actor,safetyRevision:safety.revision,status:'dispatching',createdMs:now,createdAt:iso,updatedAt:iso,reason:null,steps:[],navigationJobId:null,audioJobId:null};
+      const w={id:`wf-${randomUUID()}`,requestId:externalRequestId,recipe,deviceId:chosen,requestedDeviceId:deviceId??null,actor,safetyRevision:safety.revision,connectionRevision:this.gateway.connectionRevision?.(chosen)??0,status:'dispatching',createdMs:now,createdAt:iso,updatedAt:iso,reason:null,steps:[],navigationJobId:null,audioJobId:null};
       this.workflows.unshift(w);if(this.workflows.length>this.maxWorkflows)this.workflows.length=this.maxWorkflows;
       // Persist intent before dispatch, so process crash cannot silently repeat instructions.
       try{await this.save();}catch(e){this.workflows=this.workflows.filter(x=>x!==w);throw e;}
       try{
-        const result=await this.gateway.dispatch(actor,{deviceId:chosen,capability:'sim.navigation.goto',params:{destination:WORKFLOW_RECIPES[recipe].destination},requestId:`${w.id}-nav`},w.safetyRevision);
+        const result=await this.gateway.dispatch(actor,{deviceId:chosen,capability:'sim.navigation.goto',params:{destination:WORKFLOW_RECIPES[recipe].destination},requestId:`${w.id}-nav`},w.safetyRevision,w.connectionRevision);
         if(!result.ok){w.status=result.message==='SIM_SAFETY_INTERLOCK_ACTIVE'?'stopped':'failed';w.reason=result.message;}
         else {w.navigationJobId=result.job.id;w.status='navigating';w.steps.push({name:'navigation',status:'running',jobId:result.job.id});}
       }catch(e){w.status='failed';w.reason=e instanceof Error?e.message:'DISPATCH_FAILED';}
@@ -121,6 +121,8 @@ export class WorkflowOrchestrator {
         const end=(status,reason)=>{w.status=status;w.reason=reason;for(const step of w.steps)if(step.status==='running')step.status=status;};
         if(this.gateway.safetyAllows?.(w.safetyRevision??0)===false){
           end('stopped','Simulation safety interlock changed');changed++;
+        }else if(this.gateway.connectionAllows?.(w.deviceId,w.connectionRevision??0)===false){
+          end('stopped','Device connection changed');changed++;
         }else if(this.clock()-w.createdMs>this.timeoutMs){
           for(const id of [w.navigationJobId,w.audioJobId]){
             const j=id&&jobs.get(id);if(j&&['queued','running'].includes(j.status))await this.gateway.cancel('parent',id);
@@ -143,7 +145,7 @@ export class WorkflowOrchestrator {
                 // Device renders a bounded audio.output demonstration; no microphone/real teaching session yet.
                 const text=result.message.slice(0,200);
                 try {
-                  const output=await this.gateway.dispatch(w.actor,{deviceId:w.deviceId,capability:'audio.output',params:{text},requestId:`${w.id}-audio`},w.safetyRevision??0);
+                  const output=await this.gateway.dispatch(w.actor,{deviceId:w.deviceId,capability:'audio.output',params:{text},requestId:`${w.id}-audio`},w.safetyRevision??0,w.connectionRevision??0);
                   if(!output.ok){end(output.message==='SIM_SAFETY_INTERLOCK_ACTIVE'?'stopped':'failed',output.message);}
                   else{w.audioJobId=output.job.id;w.status='speaking';w.steps.push({name:'audio',status:'running',jobId:output.job.id});}
                 }catch(e){end('failed',e instanceof Error?e.message:'AUDIO_DISPATCH_FAILED');}

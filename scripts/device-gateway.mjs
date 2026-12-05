@@ -28,11 +28,15 @@ export class DeviceGateway {
   constructor(file,registry,{clock=()=>Date.now(),freshMs=30_000,timeoutMs=60_000,safety=()=>({locked:false,revision:0})}={}){
     this.store=new JsonStateStore(file);this.registry=registry;this.clock=clock;this.freshMs=freshMs;this.timeoutMs=timeoutMs;
     this.safety=safety;
+    // 只追踪曾使用 SSE 的设备。纯 poll 客户端仍兼容既有心跳协议。
+    this.streamEpochs=new Map();this.streamLost=new Set();
     this.jobs=[];this.events=[];this.eventSeq=0;this.listeners=new Map();this.serial=Promise.resolve();
   }
   #exclusive(fn){const op=this.serial.catch(()=>{}).then(fn);this.serial=op.catch(()=>{});return op;}
   safetyState(){return this.safety();}
   safetyAllows(revision){const state=this.safetyState();return state.locked===false&&state.revision===revision;}
+  connectionRevision(id){return this.streamEpochs.get(id)??0;}
+  connectionAllows(id,revision){return !this.streamLost.has(id)&&this.connectionRevision(id)===revision;}
   async load(){
     const snapshot=await this.store.load();if(!snapshot)return;
     if(snapshot.schemaVersion!==1||!Array.isArray(snapshot.jobs)||snapshot.jobs.length>200)throw new Error('INVALID_GATEWAY_STATE');
@@ -84,12 +88,12 @@ export class DeviceGateway {
   }
   list(){return this.jobs.map(j=>({...j,params:{...j.params}}));}
   forDevice(id){return this.list().filter(j=>j.deviceId===id);}
-  pending(id){return this.forDevice(id).filter(j=>j.status==='queued'&&this.safetyAllows(j.safetyRevision??0));}
+  pending(id){return this.forDevice(id).filter(j=>j.status==='queued'&&this.safetyAllows(j.safetyRevision??0)&&this.connectionAllows(id,j.connectionRevision??0)&&this.online(id));}
   online(id){
     const d=this.registry.get(id);
     const seen=d?.lastSeenAt?Date.parse(d.lastSeenAt):0;
     const age=this.clock()-seen;
-    return !!d&&!d.revoked&&Number.isFinite(seen)&&age>=0&&age<=this.freshMs;
+    return !!d&&!d.revoked&&!this.streamLost.has(id)&&Number.isFinite(seen)&&age>=0&&age<=this.freshMs;
   }
   async announce(deviceId,token,capabilities,protocolVersion){
     if(![1,2,3].includes(protocolVersion))throw new Error('INVALID_PROTOCOL_VERSION');
@@ -104,7 +108,7 @@ export class DeviceGateway {
     await this.registry.approve(actor,deviceId,caps);
     return {ok:true,deviceId,approvedCapabilities:caps};
   }
-  async dispatch(actor,{deviceId,capability,params,requestId},revision=this.safetyState().revision){
+  async dispatch(actor,{deviceId,capability,params,requestId},revision=this.safetyState().revision,connectionRevision=this.connectionRevision(deviceId)){
     if(actor!=='parent')throw new Error('PARENT_REQUIRED');
     if(!safeString(deviceId,80))throw new Error('INVALID_DEVICE_ID');
     const sanitized=validateVirtualAction(capability,params);
@@ -112,6 +116,7 @@ export class DeviceGateway {
     const allowedAtRequest=this.safetyAllows(revision);
     return this.#exclusive(async()=>{
       if(!allowedAtRequest||!this.safetyAllows(revision))return {ok:false,message:'SIM_SAFETY_INTERLOCK_ACTIVE'};
+      if(!this.connectionAllows(deviceId,connectionRevision))return {ok:false,message:'DEVICE_CONNECTION_CHANGED'};
       const previous=this.jobs.find(j=>j.actor===actor&&j.requestId===requestId);
       if(previous){
         if(previous.deviceId!==deviceId||previous.capability!==capability||!sameJson(previous.params,sanitized))return {ok:false,message:'IDEMPOTENCY_CONFLICT'};
@@ -125,7 +130,7 @@ export class DeviceGateway {
       // 活动任务不能被有界历史淘汰，否则停止事件和结果关联会丢失。
       if(this.jobs.length>=200&&!this.jobs.some(j=>terminal.has(j.status)))return {ok:false,message:'GATEWAY_CAPACITY_REACHED'};
       const now=this.clock();
-      const job={id:`job-${randomUUID()}`,actor,deviceId,capability,params:sanitized,requestId,safetyRevision:revision,status:'queued',createdMs:now,createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),reason:null};
+      const job={id:`job-${randomUUID()}`,actor,deviceId,capability,params:sanitized,requestId,safetyRevision:revision,connectionRevision,status:'queued',createdMs:now,createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),reason:null};
       this.jobs.unshift(job);if(this.jobs.length>200)this.jobs.splice(this.jobs.findLastIndex(j=>terminal.has(j.status)),1);
       this.#record('job.queued',job);
       await this.save();
@@ -133,6 +138,10 @@ export class DeviceGateway {
       if(!this.safetyAllows(revision)){
         this.#stopJobs([job],'Simulation safety interlock changed');await this.save();
         return {ok:false,message:'SIM_SAFETY_INTERLOCK_ACTIVE'};
+      }
+      if(!this.connectionAllows(deviceId,connectionRevision)){
+        this.#stopJobs([job],'Device connection changed');await this.save();
+        return {ok:false,message:'DEVICE_CONNECTION_CHANGED'};
       }
       this.#notify(deviceId,{type:'job.queued',job});
       return {ok:true,message:'Virtual device task queued',job:{...job}};
@@ -159,7 +168,7 @@ export class DeviceGateway {
     // A stale heartbeat or expired task must not produce new success
     // evidence just because the scheduled housekeeping tick has not run.
     const unsafe=!this.safetyAllows(job.safetyRevision??0);
-    const stale=!this.online(job.deviceId);
+    const stale=!this.online(job.deviceId)||!this.connectionAllows(job.deviceId,job.connectionRevision??0);
     const timedOut=this.clock()-job.createdMs>this.timeoutMs;
     if(!unsafe&&!stale&&!timedOut)return true;
     job.status='stopped';
@@ -299,6 +308,7 @@ export class DeviceGateway {
   attach(deviceId,token,res){
     if(!this.registry.authenticate(deviceId,token))throw new Error('DEVICE_UNAUTHORIZED');
     if(!this.listeners.has(deviceId))this.listeners.set(deviceId,new Set());
+    this.streamLost.delete(deviceId);
     const listeners=this.listeners.get(deviceId);
     if(listeners.size>=3)throw new Error('DEVICE_CONNECTION_LIMIT');
     listeners.add(res);
@@ -307,6 +317,9 @@ export class DeviceGateway {
       listeners.delete(res);
       if(listeners.size||this.listeners.get(deviceId)!==listeners)return;
       this.listeners.delete(deviceId);
+      // 同步提升连接版本：即使重连早于异步停止落盘，也不能延续旧任务链。
+      this.streamEpochs.set(deviceId,this.connectionRevision(deviceId)+1);
+      this.streamLost.add(deviceId);
       return this.stopDisconnected(deviceId);
     };
   }

@@ -132,3 +132,29 @@ test('R84 网关活动任务达到容量不淘汰未停止任务',async()=>{
   assert.equal(f.gateway.list().filter(j=>j.status==='stopped').length,200);
  }finally{await f.close();}
 });
+
+test('R84 导航已成功但技能未开始时断连再重连，旧编排不可延续',async()=>{
+ const f=await fixture();
+ try{
+  const a=await f.pair('workflow'),b=await f.pair('plan');
+  const stream=()=>({write(){}});
+  const detachA=f.gateway.attach(a.deviceId,a.token,stream()),detachB=f.gateway.attach(b.deviceId,b.token,stream());
+  const workflow=await f.workflows.start('parent',{deviceId:a.deviceId,recipe:'story.corner',requestId:'r84-stream-wf'});
+  const plan=await f.plans.start('parent',{deviceId:b.deviceId,templateId:'learn.at.desk',requestId:'r84-stream-plan'});
+  assert.ok(workflow.ok&&plan.ok);
+  for(const [d,id] of [[a,workflow.workflow.navigationJobId],[b,plan.plan.steps[0].jobId]]){
+   assert.equal((await f.gateway.result(d.deviceId,d.token,{jobId:id,status:'running'})).ok,true);
+   assert.equal((await f.gateway.result(d.deviceId,d.token,{jobId:id,status:'succeeded'})).ok,true);
+  }
+  const drainA=detachA(),drainB=detachB();
+  assert.equal(f.gateway.online(a.deviceId),false);
+  const reA=f.gateway.attach(a.deviceId,a.token,stream()),reB=f.gateway.attach(b.deviceId,b.token,stream());
+  await Promise.all([drainA,drainB]);
+  assert.equal(f.gateway.online(a.deviceId),true);
+  await Promise.all([f.workflows.tick(),f.plans.tick()]);
+  assert.equal(f.workflows.get(workflow.workflow.id).status,'stopped');
+  assert.equal(f.plans.get(plan.plan.id).status,'stopped');
+  assert.equal(f.gateway.list().length,2);
+  await Promise.all([reA(),reB()]);
+ }finally{await f.close();}
+});
