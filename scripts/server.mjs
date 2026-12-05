@@ -45,7 +45,7 @@ import {StreamingPcmSpeechProvider} from './streaming-speech-provider.mjs';
 import {StreamingSpeechSessions} from './streaming-speech-sessions.mjs';
 import {SegmentedPcmSpeechProvider} from './segmented-pcm-speech-provider.mjs';
 import {VoiceTurnOrchestrator} from './voice-turn-orchestrator.mjs';
-import {ReviewedRobotActionReviews,readReviewedRobotTask} from './reviewed-robot-action.mjs';
+import {ReviewedRobotActionReviews,readUnifiedReviewedTask,cancelUnifiedReviewedTask} from './reviewed-robot-action.mjs';
 import {SpeechDeliveryBudget} from './speech-delivery-budget.mjs';
 import {DurableSpeechDeliveryBudget} from './durable-speech-delivery-budget.mjs';
 import {ProviderUsageJournal,MeteredStreamingSpeechProvider} from './provider-usage-journal.mjs';
@@ -337,7 +337,7 @@ const audioSweepTimer=setInterval(()=>{
 audioSweepTimer.unref?.();
 const keepAliveTimer=setInterval(()=>{for(const res of clients)try{res.write(': heartbeat\n\n');}catch{clients.delete(res);}},15000);
 
-const reviewedRobotActions=new ReviewedRobotActionReviews();
+const reviewedRobotActions=new ReviewedRobotActionReviews({gateway});
 const principalFor = req => {
   const session=auth.current(req);
   if(!session.authenticated||!session.actor)throw new Error('UNAUTHENTICATED');
@@ -1140,9 +1140,14 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
     if(auth.mode!=='local'){send(res,403,{ok:false,error:'LOCAL_AUTH_REQUIRED'});return;}
     send(res,200,{jobs:gateway.list()});return;
   }
+  if(req.method==='GET' && pathname==='/api/voice-action/targets'){
+    if(auth.mode!=='local'){send(res,403,{ok:false,error:'LOCAL_AUTH_REQUIRED'});return;}
+    if(auth.actor(req)!=='parent'){send(res,403,{ok:false,error:'PARENT_REQUIRED'});return;}
+    send(res,200,{targets:gateway.reviewedNavigationTargets()});return;
+  }
   if(req.method==='GET' && pathname==='/api/voice-action/status'){
     if(auth.mode!=='local'){send(res,403,{ok:false,error:'LOCAL_AUTH_REQUIRED'});return;}
-    send(res,200,readReviewedRobotTask(core,auth.actor(req),new URL(req.url,`http://${incomingHost}`).searchParams.get('taskId')));return;
+    send(res,200,readUnifiedReviewedTask(core,gateway,auth.actor(req),new URL(req.url,`http://${incomingHost}`).searchParams.get('taskId')));return;
   }
   if(req.method==='GET' && pathname==='/api/state'){send(res,200,core.state());return;}
   if(req.method==='GET' && pathname==='/api/devices'){send(res,200,{devices:[...core.listDevices(),...devices.list()]});return;}
@@ -1411,8 +1416,12 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
       }else if(pathname==='/api/voice-action/execute'){
         if(auth.mode!=='local')throw Error('LOCAL_AUTH_REQUIRED');
         // 文本必须由独立的确认入口提交，语音对话路径不自动执行动作。
-        result=reviewedRobotActions.execute(core,actor,auth.reviewSessionBinding(req),data);
+        result=await reviewedRobotActions.executeTarget(core,actor,auth.reviewSessionBinding(req),data);
         if(result.ok){await store.save(core.snapshot());if(result.emergencyStopped===true)await safetyDrain;}
+      }else if(pathname==='/api/voice-action/cancel'){
+        if(auth.mode!=='local')throw Error('LOCAL_AUTH_REQUIRED');
+        result=await cancelUnifiedReviewedTask(core,gateway,actor,data);
+        if(result.ok&&result.task.scope==='local-grid-simulator')await store.save(core.snapshot());
       }else if(pathname==='/api/gateway/dispatch'){
         if(auth.mode!=='local')throw new Error('LOCAL_AUTH_REQUIRED');
         result=await gateway.dispatch(actor,data);

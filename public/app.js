@@ -4,6 +4,7 @@ let companionActor=null,companionSessionId=null,companionBusy=false,companionPro
 const learnerResume=window.AlexLearnerResume.createLearnerResumeState();
 let companionIdentityEpoch=0;
 let reviewedAction=null,reviewedTaskId=null,reviewedTaskStatus=null,reviewedActionBusy=false,reviewedPollBusy=false,reviewedUiEpoch=0;
+let reviewedTargetsBusy=false,lastReviewedTargetsPoll=0;
 let curriculum=[],currentLearningPlans=[];
 let lastProviderBillingPoll=0,providerBillingBusy=false;
 const deniedVoice={voiceInputAllowed:false,voiceOutputAllowed:false,cloudTextAllowed:false};
@@ -26,7 +27,7 @@ async function act(path,data){
  catch(e){notify(e.message,true);}
  finally{if(!emergency)busy=false;}
 }
-async function refresh(){if(refreshInFlight)return;refreshInFlight=true;try{const r=await fetch('/api/state',{cache:'no-store'});if(r.status===401){await initAuth();$('connection').textContent='请登录家庭中枢';return;}if(!r.ok)throw new Error('Server unavailable');state=await r.json();render(state);void refreshReviewedRobotAction();$('connection').textContent='中枢已连接';$('connection').style.color='#269774';}catch(e){$('connection').textContent='连接失败';$('connection').style.color='#bc6854';if(reviewedTaskId){reviewedTaskStatus=null;reviewedStatus('连接中断，无法核实动作状态。');}}finally{refreshInFlight=false;}}
+async function refresh(){if(refreshInFlight)return;refreshInFlight=true;try{const r=await fetch('/api/state',{cache:'no-store'});if(r.status===401){await initAuth();$('connection').textContent='请登录家庭中枢';return;}if(!r.ok)throw new Error('Server unavailable');state=await r.json();render(state);void refreshReviewedRobotAction();void refreshReviewedRobotTargets();$('connection').textContent='中枢已连接';$('connection').style.color='#269774';}catch(e){$('connection').textContent='连接失败';$('connection').style.color='#bc6854';if(reviewedTaskId){reviewedTaskStatus=null;reviewedStatus('连接中断，无法核实动作状态。');}}finally{refreshInFlight=false;}}
 function mapDraw(s){const svgScale=10;const map=s.map;
  const rect=(r,fill,stroke='',rad=4)=>`<rect x="${r.x*svgScale}" y="${r.y*svgScale}" width="${r.w*svgScale}" height="${r.h*svgScale}" rx="${rad}" fill="${fill}" ${stroke?`stroke="${stroke}" stroke-width="1"`:''}/>`;
  const rooms=[{x:1.2,y:1.5,t:'学习区',w:18},{x:23,y:1.5,t:'客厅',w:17},{x:43,y:1.5,t:'阅读区',w:15},{x:2,y:31,t:'走廊',w:50}];
@@ -152,6 +153,7 @@ function applySession(session){
  if(companionActor!==companionIdentity) {
   companionIdentityEpoch++;
   reviewedUiEpoch++;reviewedAction=null;reviewedTaskId=null;reviewedTaskStatus=null;
+  lastReviewedTargetsPoll=0;$('reviewed-robot-target').innerHTML='<option value="">本地模拟机器人</option>';
   reviewedStatus('尚未预览动作。');
   voiceBridge.interrupt('identity-changed');
   cloudAudioBridge.interrupt('identity-changed');
@@ -2064,12 +2066,35 @@ async function receiveCompanionStream(response,onDelta) {
  }finally{reader.releaseLock();}
 }
 // R83：独立的动作确认入口。ASR 只更新输入框，任何普通聊天提交均不进入此路径。
+async function refreshReviewedRobotTargets(){
+ if(authorizedActor!=='parent'||reviewedTargetsBusy||Date.now()-lastReviewedTargetsPoll<5000)return;
+ lastReviewedTargetsPoll=Date.now();reviewedTargetsBusy=true;
+ const epoch=companionIdentityEpoch;
+ try{
+  const response=await fetch('/api/voice-action/targets',{cache:'no-store'});
+  if(!response.ok)throw Error('ACTION_TARGETS_UNAVAILABLE');
+  const {targets}=await response.json();
+  if(epoch!==companionIdentityEpoch||authorizedActor!=='parent')return;
+  const select=$('reviewed-robot-target'),selected=select.value;
+  select.innerHTML='<option value="">本地模拟机器人</option>'+targets.map(t=>
+   '<option value="'+esc(t.deviceId)+'"'+(t.online?'':' disabled')+'>'+esc(t.name)+'（配对模拟设备'+(t.online?'':' · 离线')+'）</option>').join('');
+  if(selected&&targets.some(t=>t.deviceId===selected&&t.online))select.value=selected;
+  else if(selected){reviewedAction=null;reviewedUiEpoch++;reviewedStatus('原目标不可用，请重新选择并预览。');}
+ }catch{
+  if(epoch===companionIdentityEpoch&&authorizedActor==='parent'){
+   const select=$('reviewed-robot-target');
+   if(select.value){reviewedAction=null;reviewedUiEpoch++;reviewedStatus('无法核实配对设备，请重新选择。');}
+   select.innerHTML='<option value="">本地模拟机器人</option>';
+  }
+ }finally{reviewedTargetsBusy=false;updateReviewedRobotButtons();}
+}
 function updateReviewedRobotButtons(){
  const local=!!authorizedActor;
  const parent=authorizedActor==='parent';
+ $('reviewed-robot-target').disabled=!parent||reviewedActionBusy;
  $('reviewed-robot-preview').disabled=!local||reviewedActionBusy;
  $('reviewed-robot-execute').disabled=!local||reviewedActionBusy||!reviewedAction
-  ||reviewedAction.text!==$('companion-text').value.trim();
+  ||reviewedAction.text!==$('companion-text').value.trim()||(reviewedAction.deviceId??'')!==$('reviewed-robot-target').value;
  $('reviewed-robot-stop').disabled=!local;
  $('reviewed-robot-cancel').disabled=!parent||reviewedActionBusy||!reviewedTaskStatus
   ||!['queued','running'].includes(reviewedTaskStatus.status);
@@ -2104,23 +2129,26 @@ $('companion-text').addEventListener('input',()=>{
   reviewedAction=null;reviewedStatus('输入已改变，请重新预览动作。');
  }else updateReviewedRobotButtons();
 });
+$('reviewed-robot-target').addEventListener('change',()=>{
+ reviewedAction=null;reviewedUiEpoch++;reviewedStatus('动作目标已改变，请重新预览。');
+});
 $('reviewed-robot-preview').addEventListener('click',async()=>{
  if(!authorizedActor||reviewedActionBusy)return;
- const text=$('companion-text').value.trim(),epoch=reviewedUiEpoch;
+ const text=$('companion-text').value.trim(),epoch=reviewedUiEpoch,deviceId=$('reviewed-robot-target').value;
  reviewedAction=null;reviewedActionBusy=true;updateReviewedRobotButtons();
  try{
-  const result=await api('/api/voice-action/preview',{text});
-  if(epoch!==reviewedUiEpoch||text!==$('companion-text').value.trim())return;
+  const result=await api('/api/voice-action/preview',{text,...(deviceId?{deviceId}:{})});
+  if(epoch!==reviewedUiEpoch||text!==$('companion-text').value.trim()||deviceId!==$('reviewed-robot-target').value)return;
   reviewedAction={text,confirmedIntent:result.intent.key,
-   requestId:result.requestId,reviewId:result.reviewId};
-  reviewedStatus('待确认：'+result.intent.label+'（尚未执行；60 秒内确认）');
+   requestId:result.requestId,reviewId:result.reviewId,...(deviceId?{deviceId:result.deviceId}:{})};
+  reviewedStatus('待确认：'+(result.targetName?result.targetName+' · ':'本地模拟机器人 · ')+result.intent.label+'（尚未执行；60 秒内确认）');
  }catch(error){if(epoch===reviewedUiEpoch)reviewedStatus(error.message);}
  finally{reviewedActionBusy=false;updateReviewedRobotButtons();}
 });
 $('reviewed-robot-execute').addEventListener('click',async()=>{
  if(!authorizedActor||reviewedActionBusy||!reviewedAction)return;
  const pending=reviewedAction,epoch=reviewedUiEpoch;
- if(pending.text!==$('companion-text').value.trim()){
+ if(pending.text!==$('companion-text').value.trim()||(pending.deviceId??'')!==$('reviewed-robot-target').value){
   reviewedAction=null;reviewedStatus('文字已变化，请重新预览。');return;
  }
  reviewedActionBusy=true;updateReviewedRobotButtons();
@@ -2155,7 +2183,7 @@ $('reviewed-robot-cancel').addEventListener('click',async()=>{
  const id=reviewedTaskId,epoch=reviewedUiEpoch;
  reviewedActionBusy=true;updateReviewedRobotButtons();
  try{
-  await api('/api/tasks/cancel',{taskId:id});
+  await api('/api/voice-action/cancel',{taskId:id});
   if(epoch===reviewedUiEpoch&&id===reviewedTaskId)await refreshReviewedRobotAction();
  }catch(error){if(epoch===reviewedUiEpoch)reviewedStatus('取消未获确认：'+error.message);}
  finally{reviewedActionBusy=false;updateReviewedRobotButtons();}
