@@ -33,6 +33,8 @@ export class HomeCore {
   listDevices():DeviceDescriptor[]{return [{id:this.robot.id,name:'Companion Bot 01',type:'mobile_robot',capabilities:['navigation.goto','navigation.dock','audio.input','audio.output','display.face'],online:this.robot.getState().online}];}
   state(){return {robot:this.robot.getState(),path:this.robot.getPath(),map:MAP,tasks:this.tasks.map(t=>({...t})),activeTaskId:this.activeTaskId,skills:this.skills.list(),events:[...this.events]};}
   listTasks(){return this.tasks.map(t=>({...t}));}
+  // 仅供本地已确认动作凭据绑定，不是持久化身份或物理安全证明。
+  reviewSafetyRevision():number {return this.safetyEpoch;}
   /** Export bounded simulated task/event state. No secret or physical motor state is persisted. */
   snapshot(){return {schemaVersion:1,taskSeq:this.taskSeq,sequence:this.sequence,tasks:this.listTasks(),events:[...this.events],emergencyStopped:this.robot.getState().emergencyStopped};}
   /** Restores history, but NEVER automatically resumes movement after an application restart. */
@@ -142,6 +144,8 @@ export class HomeCore {
     this.assertActor(actor);
     const decision=this.policy.checkControl(actor,'safety.reset');
     if(!decision.allowed)return {ok:false,message:decision.reason};
+    // 未锁定时 reset 不应改变正在执行的运动状态。
+    if(!this.robot.getState().emergencyStopped)return {ok:true,message:'Emergency stop already cleared'};
     this.safetyEpoch++;this.robot.resetEmergencyStop();this.emit('robot.state','Emergency stop cleared by parent',this.robot.getState());
     return {ok:true,message:'Emergency stop cleared'};
   }

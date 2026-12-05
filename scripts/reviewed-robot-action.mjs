@@ -1,5 +1,6 @@
 // R83：已人工核对的文本动作入口。聊天、ASR partial、模型输出均不得调用此执行器。
 // 仅支持内置网格模拟器；不使用云模型、不接受设备 ID 或任意动作参数。
+import {createHash,randomUUID} from 'node:crypto';
 const names=Object.freeze({dock:'充电基站',study_desk:'学习书桌',sofa:'客厅沙发',story_corner:'故事角'});
 const phrases=new Map([
  ['去书桌','study_desk'],['去学习书桌','study_desk'],['请去书桌','study_desk'],['go to the desk','study_desk'],['go to the study desk','study_desk'],
@@ -78,4 +79,63 @@ export function readReviewedRobotTask(core,actor,taskId){
  const task=core.listTasks().find(item=>item.id===taskId&&item.actor===actor);
  if(!task)fail('UNKNOWN_REVIEWED_ACTION_TASK');
  return {ok:true,task:describeReviewedRobotTask(task)};
+}
+
+// R83：确认记录只在当前服务进程内短期存在。只保存文字摘要、意图和会话摘要；
+// requestId 与 reviewId 分离，审计日志的 requestId 不可充当执行凭据。
+export class ReviewedRobotActionReviews {
+ #reviews=new Map();
+ constructor({clock=()=>Date.now(),ttlMs=60000,maxReviews=128}={}){
+  if(typeof clock!=='function'||!Number.isSafeInteger(ttlMs)||ttlMs<1||ttlMs>120000||
+   !Number.isSafeInteger(maxReviews)||maxReviews<1||maxReviews>512)
+   fail('INVALID_REVIEWED_ACTION_REVIEW_CONFIG');
+  this.clock=clock;this.ttlMs=ttlMs;this.maxReviews=maxReviews;
+ }
+ #binding(value){
+  if(typeof value!=='string'||!/^[0-9a-f]{64}$/.test(value))fail('INVALID_REVIEWED_ACTION_SESSION');
+  return value;
+ }
+ #hash(text){return createHash('sha256').update(text).digest('hex');}
+ #sweep(){
+  const now=this.clock();
+  for(const [key,review] of this.#reviews)if(review.expiresAt<=now)this.#reviews.delete(key);
+  return now;
+ }
+ preview(core,actor,sessionBinding,data){
+  const binding=this.#binding(sessionBinding);
+  const result=previewReviewedRobotAction(actor,data);
+  if(!result.ok)return result;
+  const now=this.#sweep();
+  if(this.#reviews.size>=this.maxReviews)fail('REVIEWED_ACTION_REVIEW_LIMIT');
+  const reviewId=randomUUID(),requestId='voice_'+randomUUID().replaceAll('-','');
+  const expiresAt=now+this.ttlMs;
+  this.#reviews.set(reviewId,{binding,actor,textDigest:this.#hash(data.text),
+   intent:result.intent.key,requestId,expiresAt,revision:core.reviewSafetyRevision(),
+   completedStop:null});
+  return {...result,reviewId,requestId,expiresInMs:this.ttlMs};
+ }
+ execute(core,actor,sessionBinding,data){
+  requireActor(actor);
+  fields(data,['text','confirmedIntent','requestId','reviewId']);
+  const binding=this.#binding(sessionBinding);
+  this.#sweep();
+  const record=typeof data.reviewId==='string'?this.#reviews.get(data.reviewId):null;
+  if(!record||record.binding!==binding||record.actor!==actor||
+    record.requestId!==data.requestId||record.intent!==data.confirmedIntent||
+    typeof data.text!=='string'||data.text.length>500||record.textDigest!==this.#hash(data.text))
+   fail('INVALID_REVIEWED_ACTION_REVIEW');
+  // 停止会改变 revision，因此停止重试只在锁仍有效且没有后续解除/停止时返回原结果。
+  if(record.completedStop){
+   if(record.completedStop.revision!==core.reviewSafetyRevision()||!core.state().robot.emergencyStopped)
+    fail('INVALID_REVIEWED_ACTION_STALE_REVIEW');
+   return structuredClone(record.completedStop.result);
+  }
+  if(record.revision!==core.reviewSafetyRevision())fail('INVALID_REVIEWED_ACTION_STALE_REVIEW');
+  const result=executeReviewedRobotAction(core,actor,{text:data.text,
+   confirmedIntent:data.confirmedIntent,requestId:data.requestId});
+  if(result.ok&&record.intent==='stop')
+   record.completedStop={revision:core.reviewSafetyRevision(),result:structuredClone(result)};
+  // 保留同一导航凭据至 TTL：网络响应丢失时由 HomeCore requestId 幂等返回原任务。
+  return result;
+ }
 }

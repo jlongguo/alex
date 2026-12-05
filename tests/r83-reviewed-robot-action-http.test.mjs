@@ -67,7 +67,11 @@ async function login(base,role,secret){
  const response=await req(base,'/api/auth/login',null,{role,secret});
  assert.equal(response.status,200);assert.ok(response.cookie);return response.cookie;
 }
-const action=(text,confirmedIntent,requestId='r83-http-0001')=>({text,confirmedIntent,requestId});
+const action=(text,confirmedIntent,review={})=>({text,confirmedIntent,requestId:review.requestId??'r83-http-0001',reviewId:review.reviewId??'missing-review'});
+async function previewAction(base,cookie,text){
+ const result=await req(base,'/api/voice-action/preview',cookie,{text});
+ assert.equal(result.status,200);return result.data;
+}
 
 test('R83 实际 HTTP：认证、预览、独立确认、取消、儿童急停及重启锁定',{timeout:60000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'alex-r83-http-')),env=envFor(dir);
@@ -79,38 +83,52 @@ test('R83 实际 HTTP：认证、预览、独立确认、取消、儿童急停�
   const nav=action('去书桌','navigate:study_desk');
   assert.equal((await req(base,'/api/voice-action/execute',null,nav)).status,401);
   assert.equal((await req(base,'/api/voice-action/preview',child,{text:'去书桌'})).status,403);
-  assert.equal((await req(base,'/api/voice-action/execute',child,nav)).status,403);
+  assert.equal((await req(base,'/api/voice-action/execute',child,nav)).status,400);
   assert.equal((await req(base,'/api/voice-action/execute',child,{...nav,actor:'parent'})).status,400);
   const preview=await req(base,'/api/voice-action/preview',parent,{text:'去书桌'});
   assert.equal(preview.status,200);assert.equal(preview.data.intent.key,'navigate:study_desk');
   assert.equal((await req(base,'/api/state',parent)).data.tasks.length,0);
-  assert.equal((await req(base,'/api/voice-action/execute',parent,action('不要去书桌','navigate:study_desk'))).status,409);
-  assert.equal((await req(base,'/api/voice-action/execute',parent,action('去书桌','navigate:sofa'))).status,400);
-  const created=await req(base,'/api/voice-action/execute',parent,nav);
+  assert.equal((await req(base,'/api/voice-action/execute',parent,nav)).status,400);
+  const confirmed=action('去书桌','navigate:study_desk',preview.data);
+  assert.equal((await req(base,'/api/voice-action/execute',parent,{...confirmed,text:'不要去书桌'})).status,400);
+  assert.equal((await req(base,'/api/voice-action/execute',parent,{...confirmed,confirmedIntent:'navigate:sofa'})).status,400);
+  assert.equal((await req(base,'/api/voice-action/execute',child,confirmed)).status,400);
+  const anotherParent=await login(base,'parent',env.ALEX_PARENT_PASSWORD);
+  assert.equal((await req(base,'/api/voice-action/execute',anotherParent,confirmed)).status,400);
+  const created=await req(base,'/api/voice-action/execute',parent,confirmed);
   assert.equal(created.status,200);assert.equal(created.data.task.status,'running');
   assert.equal(created.data.physicalActionVerified,false);
   const id=created.data.task.id,path='/api/voice-action/status?taskId='+id;
-  assert.equal((await req(base,'/api/voice-action/execute',parent,nav)).data.task.id,id);
+  assert.equal((await req(base,'/api/voice-action/execute',parent,confirmed)).data.task.id,id);
   assert.equal((await req(base,path,child)).status,403);
   assert.equal((await req(base,path,parent)).data.task.status,'running');
   assert.equal((await req(base,'/api/tasks/cancel',parent,{taskId:id})).status,200);
   assert.equal((await req(base,path,parent)).data.task.status,'cancelled');
-  const second=await req(base,'/api/voice-action/execute',parent,action('去客厅','navigate:sofa','r83-http-0002'));
+  const secondReview=await previewAction(base,parent,'去客厅');
+  const second=await req(base,'/api/voice-action/execute',parent,action('去客厅','navigate:sofa',secondReview));
   assert.equal(second.status,200);
-  const stopped=await req(base,'/api/voice-action/execute',child,action('紧急停止','stop','r83-http-stop'));
+  const oldReview=await previewAction(base,parent,'去故事角');
+  const stopReview=await previewAction(base,child,'紧急停止');
+  const stopped=await req(base,'/api/voice-action/execute',child,action('紧急停止','stop',stopReview));
   assert.equal(stopped.status,200);assert.equal(stopped.data.emergencyStopped,true);
   assert.equal((await req(base,'/api/voice-action/status?taskId='+second.data.task.id,parent)).data.task.status,'stopped');
   assert.equal((await req(base,'/api/safety/reset',child,{})).status,409);
+  assert.equal((await req(base,'/api/safety/reset',parent,{})).status,200);
+  assert.equal((await req(base,'/api/voice-action/execute',parent,action('去故事角','navigate:story_corner',oldReview))).status,400);
+  assert.equal((await req(base,'/api/safety/stop',child,{})).status,200);
   const audit=await readFile(env.AUDIT_FILE,'utf8');
   assert.doesNotMatch(audit,/去书桌|去客厅|紧急停止/);
+  assert.equal(audit.includes(preview.data.reviewId),false);
   await stop(server.child);server=null;
   server=await boot(env);
   const restored=await login(server.base,'parent',env.ALEX_PARENT_PASSWORD);
   const state=(await req(server.base,'/api/state',restored)).data;
   assert.equal(state.robot.emergencyStopped,true);assert.equal(state.activeTaskId,null);
-  const third=action('去故事角','navigate:story_corner','r83-http-0003');
+  const third=action('去故事角','navigate:story_corner',await previewAction(server.base,restored,'去故事角'));
   assert.equal((await req(server.base,'/api/voice-action/execute',restored,third)).status,409);
   assert.equal((await req(server.base,'/api/safety/reset',restored,{})).status,200);
-  assert.equal((await req(server.base,'/api/voice-action/execute',restored,third)).status,200);
+  assert.equal((await req(server.base,'/api/voice-action/execute',restored,third)).status,400);
+  const fresh=action('去故事角','navigate:story_corner',await previewAction(server.base,restored,'去故事角'));
+  assert.equal((await req(server.base,'/api/voice-action/execute',restored,fresh)).status,200);
  }finally{if(server)await stop(server.child);await rm(dir,{recursive:true,force:true});}
 });

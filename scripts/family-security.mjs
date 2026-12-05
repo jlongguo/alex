@@ -1,4 +1,4 @@
-import {randomBytes, scryptSync, timingSafeEqual} from 'node:crypto';
+import {createHash, randomBytes, scryptSync, timingSafeEqual} from 'node:crypto';
 import {appendFile, mkdir, readFile} from 'node:fs/promises';
 import {dirname, resolve} from 'node:path';
 
@@ -40,6 +40,13 @@ export class FamilyAuth {
     }
     return {...(session.learnerId?{learnerId:session.learnerId}:{}),
       authenticated:true,actor:session.actor,mode:'local'};
+  }
+  // 内部确认凭据绑定到当前已验证 Cookie，会话原始凭据不得返回或写入审计。
+  reviewSessionBinding(req) {
+    if(this.mode!=='local'||!this.current(req).authenticated)throw Error('UNAUTHENTICATED');
+    const token=parseCookies(req);
+    if(!token)throw Error('UNAUTHENTICATED');
+    return createHash('sha256').update(token).digest('hex');
   }
   actor(req, claimedActor) {
     const session = this.current(req);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {HomeCore} from '../dist/index.js';
-import {parseReviewedRobotIntent,previewReviewedRobotAction,executeReviewedRobotAction,readReviewedRobotTask} from '../scripts/reviewed-robot-action.mjs';
+import {ReviewedRobotActionReviews,parseReviewedRobotIntent,previewReviewedRobotAction,executeReviewedRobotAction,readReviewedRobotTask} from '../scripts/reviewed-robot-action.mjs';
 
 const cmd=(text,confirmedIntent,requestId='r83-test-0001')=>({text,confirmedIntent,requestId});
 test('R83 精确语音指令拒绝否定、问题、复合指令和注入，不使用子串匹配',()=>{
@@ -82,4 +82,38 @@ test('R83 抢占和取消复用现有 HomeCore，不将停止状态报告为到�
  assert.equal(home.cancel(second.task.id,'parent').ok,true);
  const result=readReviewedRobotTask(home,'parent',second.task.id).task;
  assert.equal(result.status,'cancelled');assert.doesNotMatch(result.message,/已到达/);
+});
+
+const binding='a'.repeat(64),otherBinding='b'.repeat(64);
+function confirmed(text,preview){return {text,confirmedIntent:preview.intent.key,requestId:preview.requestId,reviewId:preview.reviewId};}
+test('R83 预览凭据绑定会话、精确文字、请求 ID 和有效期，不可跨会话复用',()=>{
+ let now=100;
+ const reviews=new ReviewedRobotActionReviews({clock:()=>now,ttlMs:100});
+ const core=new HomeCore();
+ const preview=reviews.preview(core,'parent',binding,{text:'去书桌'});
+ const data=confirmed('去书桌',preview);
+ assert.throws(()=>reviews.execute(core,'parent',otherBinding,data),/INVALID_REVIEWED_ACTION_REVIEW/);
+ assert.throws(()=>reviews.execute(core,'parent',binding,{...data,text:'请去书桌'}),/INVALID_REVIEWED_ACTION_REVIEW/);
+ assert.throws(()=>reviews.execute(core,'parent',binding,{...data,requestId:'changed-request'}),/INVALID_REVIEWED_ACTION_REVIEW/);
+ now=200;
+ assert.throws(()=>reviews.execute(core,'parent',binding,data),/INVALID_REVIEWED_ACTION_REVIEW/);
+ assert.equal(core.listTasks().length,0);
+});
+test('R83 跨窗口急停与解除废弃旧确认；停止凭据不能在解除后重放',()=>{
+ const core=new HomeCore(),reviews=new ReviewedRobotActionReviews();
+ const move=confirmed('去书桌',reviews.preview(core,'parent',binding,{text:'去书桌'}));
+ const stop=confirmed('紧急停止',reviews.preview(core,'child',otherBinding,{text:'紧急停止'}));
+ assert.equal(reviews.execute(core,'child',otherBinding,stop).emergencyStopped,true);
+ assert.equal(reviews.execute(core,'child',otherBinding,stop).emergencyStopped,true);
+ core.resetEmergencyStop('parent');
+ assert.throws(()=>reviews.execute(core,'parent',binding,move),/INVALID_REVIEWED_ACTION_STALE_REVIEW/);
+ assert.throws(()=>reviews.execute(core,'child',otherBinding,stop),/INVALID_REVIEWED_ACTION_STALE_REVIEW/);
+ assert.equal(core.listTasks().length,0);
+});
+test('R83 未锁定时重复 reset 不改变正在执行的模拟运动',()=>{
+ const core=new HomeCore();
+ const first=executeReviewedRobotAction(core,'parent',cmd('去书桌','navigate:study_desk'));
+ assert.equal(core.resetEmergencyStop('parent').ok,true);
+ assert.equal(core.state().activeTaskId,first.task.id);
+ assert.equal(core.state().robot.movement,'moving');
 });

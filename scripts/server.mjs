@@ -45,7 +45,7 @@ import {StreamingPcmSpeechProvider} from './streaming-speech-provider.mjs';
 import {StreamingSpeechSessions} from './streaming-speech-sessions.mjs';
 import {SegmentedPcmSpeechProvider} from './segmented-pcm-speech-provider.mjs';
 import {VoiceTurnOrchestrator} from './voice-turn-orchestrator.mjs';
-import {previewReviewedRobotAction,executeReviewedRobotAction,readReviewedRobotTask} from './reviewed-robot-action.mjs';
+import {ReviewedRobotActionReviews,readReviewedRobotTask} from './reviewed-robot-action.mjs';
 import {SpeechDeliveryBudget} from './speech-delivery-budget.mjs';
 import {DurableSpeechDeliveryBudget} from './durable-speech-delivery-budget.mjs';
 import {ProviderUsageJournal,MeteredStreamingSpeechProvider} from './provider-usage-journal.mjs';
@@ -289,7 +289,7 @@ const errorStatus = (message) => ['CHAT_MODEL_REQUIRED','COMPANION_TURN_CANCELLE
   'RELEASE_APPROVAL_HUMAN_CHECKS_INCOMPLETE',
   'RELEASE_APPROVAL_IDEMPOTENCY_CONFLICT'].includes(message)?409:
   ['AUDIO_SERVER_BUSY','VOICE_TURN_SERVER_BUSY','SPEECH_LEDGER_PERSIST_FAILED','PROVIDER_USAGE_JOURNAL_WRITE_FAILED','PROVIDER_USAGE_JOURNAL_FULL','PROVIDER_BILLING_STORE_WRITE_FAILED','PROVIDER_BILLING_STORE_FULL','PROVIDER_BILLING_NOT_CONFIGURED',
-  'RELEASE_APPROVAL_LEDGER_FULL'].includes(message)?503:['CHILD_CLOUD_TEXT_DISABLED','CHILD_CLOUD_AUDIO_DISABLED',
+  'RELEASE_APPROVAL_LEDGER_FULL','REVIEWED_ACTION_REVIEW_LIMIT'].includes(message)?503:['CHILD_CLOUD_TEXT_DISABLED','CHILD_CLOUD_AUDIO_DISABLED',
   'AUDIO_TURN_FORBIDDEN','REALTIME_SESSION_FORBIDDEN',
   'SPEECH_SESSION_FORBIDDEN','SKILL_DISABLED','SKILL_NOT_APPROVED',
   'SKILL_NOT_INSTALLED','SKILL_TRANSACTION_LIMIT','SKILL_PACKAGE_HISTORY_FULL','SKILL_ATTESTATION_REQUIRED',
@@ -326,6 +326,7 @@ const audioSweepTimer=setInterval(()=>{
 audioSweepTimer.unref?.();
 const keepAliveTimer=setInterval(()=>{for(const res of clients)try{res.write(': heartbeat\n\n');}catch{clients.delete(res);}},15000);
 
+const reviewedRobotActions=new ReviewedRobotActionReviews();
 const principalFor = req => {
   const session=auth.current(req);
   if(!session.authenticated||!session.actor)throw new Error('UNAUTHENTICATED');
@@ -1395,11 +1396,11 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
         result=await gateway.approve(actor,data.deviceId,data.capabilities);
       }else if(pathname==='/api/voice-action/preview'){
         if(auth.mode!=='local')throw Error('LOCAL_AUTH_REQUIRED');
-        result=previewReviewedRobotAction(actor,data);
+        result=reviewedRobotActions.preview(core,actor,auth.reviewSessionBinding(req),data);
       }else if(pathname==='/api/voice-action/execute'){
         if(auth.mode!=='local')throw Error('LOCAL_AUTH_REQUIRED');
         // 文本必须由独立的确认入口提交，语音对话路径不自动执行动作。
-        result=executeReviewedRobotAction(core,actor,data);
+        result=reviewedRobotActions.execute(core,actor,auth.reviewSessionBinding(req),data);
         if(result.ok)await store.save(core.snapshot());
       }else if(pathname==='/api/gateway/dispatch'){
         if(auth.mode!=='local')throw new Error('LOCAL_AUTH_REQUIRED');

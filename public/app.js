@@ -2112,8 +2112,8 @@ $('reviewed-robot-preview').addEventListener('click',async()=>{
   const result=await api('/api/voice-action/preview',{text});
   if(epoch!==reviewedUiEpoch||text!==$('companion-text').value.trim())return;
   reviewedAction={text,confirmedIntent:result.intent.key,
-   requestId:'voice_'+crypto.randomUUID().replaceAll('-','')};
-  reviewedStatus('待确认：'+result.intent.label+'（尚未执行）');
+   requestId:result.requestId,reviewId:result.reviewId};
+  reviewedStatus('待确认：'+result.intent.label+'（尚未执行；60 秒内确认）');
  }catch(error){if(epoch===reviewedUiEpoch)reviewedStatus(error.message);}
  finally{reviewedActionBusy=false;updateReviewedRobotButtons();}
 });
@@ -2132,7 +2132,11 @@ $('reviewed-robot-execute').addEventListener('click',async()=>{
   reviewedStatus(result.message);
   await refresh();
  }catch(error){
-  if(epoch===reviewedUiEpoch)reviewedStatus('未能确认执行结果：'+error.message+'。如需重试，请保留本次确认。');
+  if(epoch===reviewedUiEpoch){
+   if(/^INVALID_REVIEWED_ACTION_/.test(error.message)){
+    reviewedAction=null;reviewedStatus('确认已失效或不匹配，请重新预览；没有下发新动作。');
+   }else reviewedStatus('未能确认执行结果：'+error.message+'。如需重试，请保留本次确认。');
+  }
  }finally{reviewedActionBusy=false;updateReviewedRobotButtons();}
 });
 $('reviewed-robot-stop').addEventListener('click',async()=>{
