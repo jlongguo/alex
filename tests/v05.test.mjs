@@ -9,6 +9,7 @@ import {join,resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DeviceRegistry} from '../scripts/device-registry.mjs';
 import {DeviceGateway} from '../scripts/device-gateway.mjs';
+import {waitForNavigationLease} from './fixtures/wait-for-navigation-lease.mjs';
 const cwd=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const fresh=()=>`request_${randomUUID().replaceAll('-','')}`;
@@ -128,8 +129,9 @@ test('v0.5 real virtual client: receives streamed command and sends success feed
     }
     assert.equal(announced,true,'virtual client must announce capabilities');
     assert.equal((await post('/api/devices/capabilities/approve',{deviceId:device.value.deviceId,capabilities:['sim.navigation.goto']},parent)).status,200);
+    await waitForNavigationLease(base,parent,device.value.deviceId);
     const queued=await post('/api/gateway/dispatch',{deviceId:device.value.deviceId,capability:'sim.navigation.goto',params:{destination:'study_desk'},requestId:fresh()},parent);
-    assert.equal(queued.status,200);
+    assert.equal(queued.status,200,queued.value.message);
     let finished=false;
     for(let n=0;n<80;n++){
       const r=await fetch(base+'/api/gateway/jobs',{headers:{Cookie:parent}});

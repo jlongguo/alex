@@ -11,6 +11,7 @@ import {DeviceRegistry} from '../scripts/device-registry.mjs';
 import {DeviceGateway} from '../scripts/device-gateway.mjs';
 import {WorkflowOrchestrator,parseWorkflowCommand} from '../scripts/workflow-orchestrator.mjs';
 import {HomeCore} from '../dist/index.js';
+import {waitForNavigationLease} from './fixtures/wait-for-navigation-lease.mjs';
 const cwd=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const rid=()=>`request_${randomUUID().replaceAll('-','')}`;
@@ -111,6 +112,7 @@ test('v0.6 HTTP: authenticated workflow dispatch, real virtual client, success a
  if(row?.declaredCapabilities?.includes('audio.output')){announced=true;break;}await delay(80);
  }assert.equal(announced,true);
  assert.equal((await post('/api/devices/capabilities/approve',{deviceId:d.deviceId,capabilities:['sim.navigation.goto','audio.output']},parent)).status,200);
+ await waitForNavigationLease(base,parent,d.deviceId);
  const created=await post('/api/workflows/command',{text:'去书桌陪我学英语',requestId:rid()},parent);
  assert.equal(created.status,200);assert.equal(created.value.workflow.recipe,'study.english');
  let completed=null;
