@@ -75,11 +75,14 @@ class AlexVoiceBridge {
       // Browser transcript is provisional until the user checks the text and
       // explicitly submits the chat form. Never auto-send recognized speech.
       const parts=[];
-      let isFinal=false;
+      let isFinal=true;
       for(const item of Array.from(event.results??[])){
         const text=item?.[0]?.transcript;
-        if(typeof text==='string')parts.push(text);
-        if(item?.isFinal)isFinal=true;
+        if(typeof text==='string'&&text.trim()){
+          parts.push(text);
+          // 浏览器可同时送达已完成片段和当前中间片段，整句仍待确认。
+          if(item.isFinal!==true)isFinal=false;
+        }
       }
       const transcript=parts.join(' ').trim().slice(0,500);
       if(transcript)this.onTranscript({text:transcript,isFinal});

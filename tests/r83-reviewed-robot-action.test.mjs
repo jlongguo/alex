@@ -21,6 +21,29 @@ test('R83 预览无副作用，确认必须匹配且不能指定外部设备或�
  assert.throws(()=>executeReviewedRobotAction(home,'parent',{...cmd('去书桌','navigate:study_desk'),deviceId:'external'}),/INVALID_REVIEWED_ACTION_FIELDS/);
  assert.equal(home.listTasks().length,0);
 });
+test('R87 Agent 预览仅提出动作，确认后才调用受限导航 Skill',()=>{
+ const core=new HomeCore({kind:'test',propose(){throw Error('R87 不应调用对话模型');}});
+ const reviews=new ReviewedRobotActionReviews();
+ const preview=reviews.preview(core,'parent',binding,{text:'去书桌'});
+ assert.deepEqual(preview.skill,{id:'navigation.reviewed',name:'模拟导航'});
+ assert.equal(core.listTasks().length,0);
+ assert.equal(core.invokeSkill(preview.skill.id,'parent').ok,false);
+ assert.equal(core.skills.prepareReviewedNavigation('child','study_desk',false).ok,false);
+ const prepare=core.skills.prepareReviewedNavigation.bind(core.skills);
+ let calls=0;
+ core.skills.prepareReviewedNavigation=(actor,destination,locked)=>{
+  calls++;
+  return prepare(actor,destination,locked);
+ };
+ const request=confirmed('去书桌',preview);
+ assert.throws(()=>reviews.execute(core,'parent',binding,{...request,text:'去客厅'}),/INVALID_REVIEWED_ACTION_REVIEW/);
+ assert.equal(calls,0);
+ const first=reviews.execute(core,'parent',binding,request);
+ assert.equal(first.task.destination,'study_desk');
+ assert.deepEqual(first.skill,preview.skill);
+ assert.equal(reviews.execute(core,'parent',binding,request).task.id,first.task.id);
+ assert.equal(calls,1);
+});
 test('R83 只以实际模拟任务状态反馈，幂等重试不创建第二个任务',()=>{
  const home=new HomeCore();
  const data=cmd('去书桌','navigate:study_desk');

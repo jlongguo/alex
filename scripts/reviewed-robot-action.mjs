@@ -1,14 +1,8 @@
 // R83：已人工核对的文本动作入口。聊天、ASR partial、模型输出均不得调用此执行器。
 // 本地网格与已批准的配对虚拟设备共用确认记录；不使用云模型或任意动作参数。
 import {createHash,randomUUID} from 'node:crypto';
+import {proposeReviewedIntent,reviewedNavigationSkill} from '../dist/index.js';
 const names=Object.freeze({dock:'充电基站',study_desk:'学习书桌',sofa:'客厅沙发',story_corner:'故事角'});
-const phrases=new Map([
- ['去书桌','study_desk'],['去学习书桌','study_desk'],['请去书桌','study_desk'],['go to the desk','study_desk'],['go to the study desk','study_desk'],
- ['去客厅','sofa'],['去沙发','sofa'],['去客厅沙发','sofa'],['go to the sofa','sofa'],
- ['去故事角','story_corner'],['go to the story corner','story_corner'],
- ['回充电基站','dock'],['返回充电基站','dock'],['去充电','dock'],['return to dock','dock'],['go to the dock','dock']
-]);
-const stops=new Set(['停止','急停','立即停止','紧急停止','stop','emergency stop']);
 const id=/^[A-Za-z0-9_-]{8,100}$/;
 const fail=code=>{throw Error(code);};
 const flags={scope:'local-grid-simulator',physicalActionVerified:false,cloudModelUsed:false};
@@ -24,21 +18,18 @@ function fields(data,keys){
   fail('INVALID_REVIEWED_ACTION_FIELDS');
 }
 export function parseReviewedRobotIntent(text){
- if(typeof text!=='string'||text.length>500||/[\x00-\x1f\x7f]/.test(text))
-  fail('INVALID_REVIEWED_ACTION_TEXT');
- // 允许常见 ASR 句末标点；不做关键词或子串匹配，不删除否定词。
- const normalized=text.trim().toLowerCase().replace(/[。.!！]$/u,'').trim().replace(/ +/g,' ');
- if(stops.has(normalized))return {kind:'stop',key:'stop',label:'锁定全局模拟急停'};
- const destination=phrases.get(normalized);
- if(destination)return {kind:'navigate',destination,key:'navigate:'+destination,label:'移动至'+names[destination]};
- return null;
+ const proposal=proposeReviewedIntent(text);
+ if(proposal.type==='stop')return {kind:'stop',key:'stop',label:'锁定全局模拟急停'};
+ if(proposal.type==='unknown')return null;
+ const {destination}=proposal;
+ return {kind:'navigate',destination,key:'navigate:'+destination,label:'移动至'+names[destination]};
 }
 export function previewReviewedRobotAction(actor,data){
  requireActor(actor);fields(data,['text']);
  const intent=parseReviewedRobotIntent(data.text);
  if(!intent)return {ok:false,message:'未识别到明确模拟动作；没有执行任何指令。',...flags};
  if(intent.kind==='navigate'&&actor!=='parent')fail('PARENT_REQUIRED');
- return {ok:true,intent,confirmationRequired:true,...flags};
+ return {ok:true,intent,confirmationRequired:true,...(intent.kind==='navigate'?{skill:reviewedNavigationSkill}:{}),...flags};
 }
 export function executeReviewedRobotAction(core,actor,data){
  requireActor(actor);fields(data,['text','confirmedIntent','requestId']);
@@ -51,13 +42,15 @@ export function executeReviewedRobotAction(core,actor,data){
   return {ok:stopped.ok,message:'全局模拟急停已锁定；仅家长可解除。',intent:preview.intent.key,
    emergencyStopped:core.state().robot.emergencyStopped,...flags};
  }
- // 调用既有 PolicyEngine、任务幂等和抢占逻辑；不另建任务存储。
- const destination=preview.intent.destination;
- const result=core.navigate({actor,capability:destination==='dock'?'navigation.dock':'navigation.goto',
-  params:{destination},requestId:data.requestId});
+ return executeLocalNavigation(core,actor,preview.intent.destination,data.requestId);
+}
+function executeLocalNavigation(core,actor,destination,requestId){
+ const plan=core.skills.prepareReviewedNavigation(actor,destination,core.robot.getState().emergencyStopped);
+ if(!plan.ok)return {...plan,...flags};
+ const result=core.navigate({...plan.local,actor,requestId});
  if(!result.ok)return {ok:false,message:result.message,...flags};
  const task=describeReviewedRobotTask(result.task);
- return {ok:true,intent:preview.intent.key,task,message:task.message,...flags};
+ return {ok:true,intent:'navigate:'+destination,skill:reviewedNavigationSkill,task,message:task.message,...flags};
 }
 export function describeReviewedRobotTask(task){
  if(!task||!Object.hasOwn(names,task.destination)||
@@ -150,7 +143,7 @@ export class ReviewedRobotActionReviews {
   const reviewId=randomUUID(),requestId='voice_'+randomUUID().replaceAll('-','');
   const expiresAt=now+this.ttlMs;
   this.#reviews.set(reviewId,{binding,actor,textDigest:this.#hash(data.text),
-   intent:result.intent.key,requestId,expiresAt,revision:core.reviewSafetyRevision(),
+   intent:result.intent.key,destination:result.intent.destination,requestId,expiresAt,revision:core.reviewSafetyRevision(),
    completedStop:null,target});
   return {...result,...(target?{...remoteFlags,deviceId:target.deviceId,targetName:target.name}:{}),reviewId,requestId,expiresInMs:this.ttlMs};
  }
@@ -174,10 +167,11 @@ export class ReviewedRobotActionReviews {
   if(record.completedTaskId){
    // 确认凭据只能产生一个任务。即便原任务已被历史上限淘汰，也不可重新下发。
    const {task}=readReviewedRobotTask(core,actor,record.completedTaskId);
-   return {ok:true,intent:record.intent,task,message:task.message,...flags};
+   return {ok:true,intent:record.intent,skill:reviewedNavigationSkill,task,message:task.message,...flags};
   }
-  const result=executeReviewedRobotAction(core,actor,{text:data.text,
-   confirmedIntent:data.confirmedIntent,requestId:data.requestId});
+  const result=record.destination
+   ?executeLocalNavigation(core,actor,record.destination,record.requestId)
+   :executeReviewedRobotAction(core,actor,{text:data.text,confirmedIntent:data.confirmedIntent,requestId:data.requestId});
   if(result.ok&&record.intent==='stop')
    record.completedStop={revision:core.reviewSafetyRevision(),result:structuredClone(result)};
   else if(result.ok&&result.task)
@@ -200,21 +194,24 @@ export class ReviewedRobotActionReviews {
    return {ok:false,message:'DEVICE_AUTHORIZATION_CHANGED',...remoteFlags};
   if(record.completedTaskId){
    const {task}=readReviewedGatewayTask(this.gateway,actor,record.completedTaskId);
-   return {ok:true,intent:record.intent,task,message:task.message,...remoteFlags};
+   return {ok:true,intent:record.intent,skill:reviewedNavigationSkill,task,message:task.message,...remoteFlags};
   }
   // 一个确认只能尝试一次派发。并发请求共享同一 Promise；异常后不得隐式重发。
-  if(!record.remoteAttempt)record.remoteAttempt=this.#executeRemote(actor,record,data);
+  if(!record.remoteAttempt)record.remoteAttempt=this.#executeRemote(core,actor,record);
   return record.remoteAttempt;
  }
- async #executeRemote(actor,record,data){
-  const target=this.gateway.reviewedNavigationTarget(data.deviceId);
+ async #executeRemote(core,actor,record){
+  const {deviceId,connectionRevision}=record.target;
+  const target=this.gateway.reviewedNavigationTarget(deviceId);
   if(!target?.online)return {ok:false,message:'REVIEWED_ACTION_DEVICE_UNAVAILABLE',...remoteFlags};
-  const intent=parseReviewedRobotIntent(data.text);
-  const result=await this.gateway.dispatchReviewedNavigation(actor,{deviceId:data.deviceId,capability:'sim.navigation.goto',
-   params:{destination:intent.destination},requestId:record.requestId},record.revision,record.target.connectionRevision);
+  // 只把预览凭据内部的结构化目标交给技能；确认请求不能提供设备参数。
+  const plan=core.skills.prepareReviewedNavigation(actor,record.destination,core.robot.getState().emergencyStopped);
+  if(!plan.ok)return {...plan,...remoteFlags};
+  const result=await this.gateway.dispatchReviewedNavigation(actor,{deviceId,...plan.device,
+   requestId:record.requestId},record.revision,connectionRevision);
   if(!result.ok)return {...result,...remoteFlags};
   record.completedTaskId=result.job.id;
   const {task}=readReviewedGatewayTask(this.gateway,actor,result.job.id);
-  return {ok:true,intent:record.intent,task,message:task.message,...remoteFlags};
+  return {ok:true,intent:record.intent,skill:reviewedNavigationSkill,task,message:task.message,...remoteFlags};
  }
 }

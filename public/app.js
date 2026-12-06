@@ -4,6 +4,7 @@ let companionActor=null,companionSessionId=null,companionBusy=false,companionPro
 const learnerResume=window.AlexLearnerResume.createLearnerResumeState();
 let companionIdentityEpoch=0;
 let reviewedAction=null,reviewedTaskId=null,reviewedTaskStatus=null,reviewedActionBusy=false,reviewedPollBusy=false,reviewedUiEpoch=0;
+let reviewedDraftRevision=0,reviewedTranscriptPending=false;
 let reviewedTargetsBusy=false,lastReviewedTargetsPoll=0;
 let curriculum=[],currentLearningPlans=[];
 let lastProviderBillingPoll=0,providerBillingBusy=false;
@@ -153,6 +154,7 @@ function applySession(session){
  if(companionActor!==companionIdentity) {
   companionIdentityEpoch++;
   reviewedUiEpoch++;reviewedAction=null;reviewedTaskId=null;reviewedTaskStatus=null;
+  reviewedTranscriptPending=false;
   lastReviewedTargetsPoll=0;$('reviewed-robot-target').innerHTML='<option value="">本地模拟机器人</option>';
   reviewedStatus('尚未预览动作。');
   voiceBridge.interrupt('identity-changed');
@@ -1557,7 +1559,7 @@ const realtimePcmBridge=new globalThis.AlexRealtimePcmBridge({
   $('companion-realtime-partial').textContent='实时转写预览：'+text;
  },
  onTranscript:({text,metrics})=>{
-  $('companion-text').value=text.slice(0,500);
+  setCompanionTranscript(text);
   $('companion-realtime-partial').textContent='已完成实时转写（'+
     (metrics?.frames??0)+' 帧，供应商完成耗时 '+
     (metrics?.finalizeMs??0)+' ms）。请检查文字并手动发送。';
@@ -1609,7 +1611,7 @@ async function refreshRealtimeCapabilities(){
 const streamingAudioBridge=new globalThis.AlexStreamingAudioBridge({
  monitorFactory:options=>new globalThis.AlexEnergyAudioMonitor(options),
  onTranscript:({text,metrics})=>{
-  $('companion-text').value=text.slice(0,500);
+  setCompanionTranscript(text);
   $('companion-stream-notice').textContent='增量录音：'+(metrics?.chunks??0)+
     ' 片，音频采集 '+(metrics?.captureMs??0)+' ms。请检查文字后手动发送。';
  },
@@ -1633,7 +1635,7 @@ const streamingAudioBridge=new globalThis.AlexStreamingAudioBridge({
 });
 const cloudAudioBridge=new globalThis.AlexCloudAudioBridge({
  onTranscript:({text})=>{
-  $('companion-text').value=text.slice(0,500);
+  setCompanionTranscript(text);
   companionNotice('云端转写已完成。请检查文字，再手动点击发送。');
  },
  onStatus:({state,message})=>{
@@ -1722,7 +1724,7 @@ const voiceBridge=new globalThis.AlexVoiceBridge({
   companionState(next);
  },
  onTranscript:({text,isFinal})=>{
-  $('companion-text').value=text;
+  setCompanionTranscript(text,isFinal);
   companionNotice(isFinal?'识别文字已完成，请检查后手动发送。':
     '语音识别文字预览（可能调用浏览器厂商服务）。');
  },
@@ -2092,8 +2094,8 @@ function updateReviewedRobotButtons(){
  const local=!!authorizedActor;
  const parent=authorizedActor==='parent';
  $('reviewed-robot-target').disabled=!parent||reviewedActionBusy;
- $('reviewed-robot-preview').disabled=!local||reviewedActionBusy;
- $('reviewed-robot-execute').disabled=!local||reviewedActionBusy||!reviewedAction
+ $('reviewed-robot-preview').disabled=!local||reviewedActionBusy||reviewedTranscriptPending;
+ $('reviewed-robot-execute').disabled=!local||reviewedActionBusy||reviewedTranscriptPending||!reviewedAction
   ||reviewedAction.text!==$('companion-text').value.trim()||(reviewedAction.deviceId??'')!==$('reviewed-robot-target').value;
  $('reviewed-robot-stop').disabled=!local;
  $('reviewed-robot-cancel').disabled=!parent||reviewedActionBusy||!reviewedTaskStatus
@@ -2124,29 +2126,46 @@ async function refreshReviewedRobotAction(){
   return false;
  }finally{reviewedPollBusy=false;updateReviewedRobotButtons();}
 }
+function changeReviewedDraft(message,announce=false){
+ // 文字改动废弃预览，包括内容恰好相同的新转写。已发出的动作仍保留回执。
+ reviewedDraftRevision++;
+ const hadPreview=reviewedAction!==null;
+ reviewedAction=null;
+ if(hadPreview||announce)reviewedStatus(message);
+ else updateReviewedRobotButtons();
+}
+function setCompanionTranscript(text,isFinal=true){
+ $('companion-text').value=text.slice(0,500);
+ reviewedTranscriptPending=!isFinal;
+ changeReviewedDraft(isFinal?'转写已完成，请核对文字并预览动作。':'转写尚未完成，暂不能预览动作。',
+  reviewedTranscriptPending||!reviewedTaskId);
+}
 $('companion-text').addEventListener('input',()=>{
- if(reviewedAction&&reviewedAction.text!==$('companion-text').value.trim()){
-  reviewedAction=null;reviewedStatus('输入已改变，请重新预览动作。');
- }else updateReviewedRobotButtons();
+ const wasPending=reviewedTranscriptPending;
+ reviewedTranscriptPending=false;
+ changeReviewedDraft('输入已改变，请重新预览动作。',wasPending);
 });
 $('reviewed-robot-target').addEventListener('change',()=>{
  reviewedAction=null;reviewedUiEpoch++;reviewedStatus('动作目标已改变，请重新预览。');
 });
 $('reviewed-robot-preview').addEventListener('click',async()=>{
- if(!authorizedActor||reviewedActionBusy)return;
+ if(!authorizedActor||reviewedActionBusy||reviewedTranscriptPending)return;
  const text=$('companion-text').value.trim(),epoch=reviewedUiEpoch,deviceId=$('reviewed-robot-target').value;
+ const draftRevision=reviewedDraftRevision;
  reviewedAction=null;reviewedActionBusy=true;updateReviewedRobotButtons();
  try{
   const result=await api('/api/voice-action/preview',{text,...(deviceId?{deviceId}:{})});
-  if(epoch!==reviewedUiEpoch||text!==$('companion-text').value.trim()||deviceId!==$('reviewed-robot-target').value)return;
+  if(epoch!==reviewedUiEpoch||draftRevision!==reviewedDraftRevision||text!==$('companion-text').value.trim()||
+    deviceId!==$('reviewed-robot-target').value)return;
   reviewedAction={text,confirmedIntent:result.intent.key,
    requestId:result.requestId,reviewId:result.reviewId,...(deviceId?{deviceId:result.deviceId}:{})};
-  reviewedStatus('待确认：'+(result.targetName?result.targetName+' · ':'本地模拟机器人 · ')+result.intent.label+'（尚未执行；60 秒内确认）');
- }catch(error){if(epoch===reviewedUiEpoch)reviewedStatus(error.message);}
+  const skill=result.skill?result.skill.name+' · ':'';
+  reviewedStatus('待确认：'+(result.targetName?result.targetName+' · ':'本地模拟机器人 · ')+skill+result.intent.label+'（尚未执行；'+Math.ceil(result.expiresInMs/1000)+' 秒内确认）');
+ }catch(error){if(epoch===reviewedUiEpoch&&draftRevision===reviewedDraftRevision)reviewedStatus(error.message);}
  finally{reviewedActionBusy=false;updateReviewedRobotButtons();}
 });
 $('reviewed-robot-execute').addEventListener('click',async()=>{
- if(!authorizedActor||reviewedActionBusy||!reviewedAction)return;
+ if(!authorizedActor||reviewedActionBusy||reviewedTranscriptPending||!reviewedAction)return;
  const pending=reviewedAction,epoch=reviewedUiEpoch;
  if(pending.text!==$('companion-text').value.trim()||(pending.deviceId??'')!==$('reviewed-robot-target').value){
   reviewedAction=null;reviewedStatus('文字已变化，请重新预览。');return;

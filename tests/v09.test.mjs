@@ -8,6 +8,7 @@ import {spawn} from 'node:child_process';
 import {DeviceRegistry} from '../scripts/device-registry.mjs';
 import {DeviceGateway} from '../scripts/device-gateway.mjs';
 import {GridNavigationBridge,SIM_MAP_VERSION} from '../scripts/navigation-simulator.mjs';
+import {waitForNavigationLease} from './fixtures/wait-for-navigation-lease.mjs';
 
 const cwd=resolve('.');
 const fresh=()=>('v09_'+randomUUID().replaceAll('-',''));
@@ -116,8 +117,9 @@ test('v0.9 real virtual client returns authenticated pose telemetry over HTTP an
     for(let i=0;i<75;i++){const d=(await get('/api/devices',parent)).body.devices.find(x=>x.id===dev.deviceId);if(d?.protocolVersion>=2&&d.declaredCapabilities?.includes('sim.navigation.goto')){connected=true;break}await delay(75)}
     assert.ok(connected);
     assert.equal((await post('/api/devices/capabilities/approve',{deviceId:dev.deviceId,capabilities:['sim.navigation.goto']},parent)).status,200);
+    await waitForNavigationLease(base,parent,dev.deviceId);
     const started=await post('/api/gateway/dispatch',{deviceId:dev.deviceId,capability:'sim.navigation.goto',params:{destination:'study_desk'},requestId:fresh()},parent);
-    assert.equal(started.status,200);
+    assert.equal(started.status,200,started.body.message);
     let final;
     for(let i=0;i<110;i++){final=(await get('/api/gateway/jobs',parent)).body.jobs.find(j=>j.id===started.body.job.id);if(['succeeded','failed','stopped'].includes(final.status))break;await delay(75)}
     assert.equal(final.status,'succeeded');assert.equal(final.telemetry.phase,'arrived');assert.equal(final.telemetry.progress,100);
