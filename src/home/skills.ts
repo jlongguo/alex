@@ -1,4 +1,4 @@
-import type { Actor, Capability, SkillDescriptor } from '../contracts.js';
+import { destinations, type Actor, type Capability, type Destination, type NavigationCommand, type SkillDescriptor } from '../contracts.js';
 import { PolicyEngine } from './policy.js';
 
 export type SkillResult = {ok:boolean;message:string};
@@ -16,6 +16,13 @@ export interface SkillPlugin {
   readonly manifest: SkillManifest;
   execute(context: Readonly<SkillContext>): SkillResult;
 }
+
+export const reviewedNavigationSkill=Object.freeze({id:'navigation.reviewed',name:'模拟导航'});
+type ReviewedNavigationPlan = {ok:false;message:string} | {
+  ok:true;
+  local:Pick<NavigationCommand,'capability'|'params'>;
+  device:{capability:'sim.navigation.goto';params:{destination:Destination}};
+};
 
 /** Trusted, in-process plugins only. Third-party JS must NOT be loaded into this runtime. */
 export class SkillRegistry {
@@ -72,6 +79,19 @@ export class SkillRegistry {
   }
   unregister(id:string):boolean {return this.plugins.delete(id);}
   list():SkillManifest[]{return [...this.plugins.values()].map(x=>({...x.manifest,capabilities:[...x.manifest.capabilities],allowedActors:[...x.manifest.allowedActors]}));}
+  // 确认入口专用的内置动作技能。通用 invoke 接口没有动作参数或设备派发权限。
+  prepareReviewedNavigation(actor:Actor,destination:Destination,emergencyStopped:boolean):ReviewedNavigationPlan {
+    if(!destinations.includes(destination))return {ok:false,message:'INVALID_REVIEWED_NAVIGATION_DESTINATION'};
+    const skillPermission=this.policy.checkSkill(actor,reviewedNavigationSkill.id);
+    if(!skillPermission.allowed)return {ok:false,message:skillPermission.reason};
+    const navigationPermission=this.policy.checkNavigation(actor,destination,emergencyStopped);
+    if(!navigationPermission.allowed)return {ok:false,message:navigationPermission.reason};
+    return {
+      ok:true,
+      local:{capability:destination==='dock'?'navigation.dock':'navigation.goto',params:{destination}},
+      device:{capability:'sim.navigation.goto',params:{destination}}
+    };
+  }
   invoke(id:string,actor:Actor):SkillResult {
     const plugin=this.plugins.get(id);
     if(!plugin)return {ok:false,message:'Unknown skill.'};

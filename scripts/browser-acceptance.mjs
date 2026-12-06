@@ -246,15 +246,58 @@ async function parentCookie(base,secret){
 }
 async function parentAction(base,cookie,path,data){
  const response=await fetch(base+path,{
-  method:'POST',headers:{'Content-Type':'application/json',Cookie:cookie},
+  method:'POST',headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},
   body:JSON.stringify(data)
  });
  assert.equal(response.status,200,'家长操作失败：'+path);
  return response.json();
 }
+async function reviewedVoiceJourney(cdp,base,parent,deviceId){
+ const jobs=async()=>{
+  const response=await fetch(base+'/api/gateway/jobs',{headers:{Cookie:parent}});
+  assert.equal(response.status,200);
+  return (await response.json()).jobs;
+ };
+ await eventually(cdp,`Array.from(document.getElementById('reviewed-robot-target').options).some(option=>option.value===${JSON.stringify(deviceId)}&&!option.disabled)`,'R87_DEVICE_READY');
+ await input(cdp,'reviewed-robot-target',deviceId);
+ await input(cdp,'companion-text','去书桌');
+ await click(cdp,'reviewed-robot-preview');
+ await eventually(cdp,"!document.getElementById('reviewed-robot-execute').disabled",'R87_FIRST_PREVIEW');
+ await eventually(cdp,"!document.getElementById('companion-microphone').disabled",'R87_BROWSER_MIC_READY');
+ await click(cdp,'companion-microphone');
+ await eventually(cdp,'Boolean(window.testSpeechRecognition)','R87_SYNTHETIC_ASR_STARTED');
+ const deliver=(parts,end=false)=>evaluate(cdp,`(()=>{
+  const recognition=window.testSpeechRecognition;
+  const results=${JSON.stringify(parts)}.map(([transcript,isFinal])=>Object.assign([{transcript}],{isFinal}));
+  recognition.onresult({results});
+  if(${end})recognition.onend();
+  return true;
+ })()`);
+ await deliver([['去书桌',false]]);
+ assert.equal(await evaluate(cdp,"document.getElementById('companion-text').value"),'去书桌');
+ assert.equal(await evaluate(cdp,"document.getElementById('reviewed-robot-execute').disabled"),true,'同文中间转写必须废弃旧确认');
+ await deliver([['去书桌',true],['请稍等',false]]);
+ assert.equal(await evaluate(cdp,"document.getElementById('reviewed-robot-preview').disabled"),true,'部分片段完成时整句仍不能预览');
+ assert.deepEqual(await jobs(),[]);
+
+ await deliver([['去书桌',true]],true);
+ assert.equal(await evaluate(cdp,"document.getElementById('reviewed-robot-execute').disabled"),true);
+ await click(cdp,'reviewed-robot-preview');
+ await eventually(cdp,"document.getElementById('reviewed-robot-status').textContent.includes('模拟导航 · 移动至学习书桌')&&"+
+  "!document.getElementById('reviewed-robot-execute').disabled",'R87_AGENT_SKILL_PREVIEW');
+ assert.deepEqual(await jobs(),[]);
+ await click(cdp,'reviewed-robot-execute');
+ await eventually(cdp,"document.getElementById('reviewed-robot-status').textContent.includes('已报告模拟到达学习书桌')",'R87_DEVICE_RECEIPT');
+ const confirmed=await jobs();
+ assert.equal(confirmed.length,1);
+ assert.equal(confirmed[0].deviceId,deviceId);
+ assert.equal(confirmed[0].reviewedVoice,true);
+ assert.equal(confirmed[0].status,'succeeded');
+ assert.equal(confirmed[0].telemetry?.phase,'arrived');
+}
 async function acceptance(){
  const root=await mkdtemp(join(tmpdir(),'alex-r54-browser-'));
- let server=null,chrome=null,cdp=null,primaryError=null;
+ let server=null,chrome=null,cdp=null,virtualDevice=null,primaryError=null;
  const stages=[];
  try{
   await mkdir(join(root,'alex-state'));
@@ -263,9 +306,34 @@ async function acceptance(){
   cdp=await connectCdp(chrome.target);
   await cdp.send('Page.enable');
   await cdp.send('Runtime.enable');
+  // 只替换浏览器 ASR 事件来源，后续 UI、HTTP、租约与设备进程走真实入口。
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:
+   'window.SpeechRecognition=class { start(){window.testSpeechRecognition=this;} abort(){} stop(){this.onend?.();} };'});
   await cdp.send('Page.navigate',{url:server.base});
   await browserLogin(cdp,'parent',server.env.ALEX_PARENT_PASSWORD);
   stages.push('parent-browser-login');
+  const parent=await parentCookie(server.base,server.env.ALEX_PARENT_PASSWORD);
+  const pairing=await parentAction(server.base,parent,'/api/devices/pair/start',{});
+  const device=await parentAction(server.base,null,'/api/devices/pair/complete',{code:pairing.code,name:'R87 网格设备'});
+  virtualDevice=spawn(process.execPath,['scripts/virtual-device.mjs'],{cwd:project,stdio:'ignore',
+   env:{...process.env,...server.env,ALEX_BASE_URL:server.base,ALEX_DEVICE_ID:device.deviceId,
+    ALEX_DEVICE_TOKEN:device.token,ALEX_NAV_BACKEND:'grid',ALEX_SIM_STEP_MS:'25',ALEX_SIM_OBSTACLE:'0'}});
+  let spawnError=null,declared=false;
+  virtualDevice.once('error',error=>{spawnError=error;});
+  for(let i=0;i<100;i++){
+   if(spawnError)throw spawnError;
+   if(virtualDevice.exitCode!==null||virtualDevice.signalCode!==null)throw Error('R87_DEVICE_EXITED');
+   const response=await fetch(server.base+'/api/devices',{headers:{Cookie:parent}});
+   assert.equal(response.status,200);
+   if((await response.json()).devices.some(item=>item.id===device.deviceId&&item.protocolVersion===4)){
+    declared=true;break;
+   }
+   await delay(50);
+  }
+  assert.ok(declared,'R87 设备须完成协议声明');
+  await parentAction(server.base,parent,'/api/devices/capabilities/approve',{deviceId:device.deviceId,capabilities:['sim.navigation.goto']});
+  await reviewedVoiceJourney(cdp,server.base,parent,device.deviceId);
+  stages.push('synthetic-browser-transcript-to-virtual-device-receipt');
   await evaluate(cdp,`window.confirm=()=>true;location.hash='#family';true`);
   await input(cdp,'onboarding-name','R54模拟小朋友');
   await input(cdp,'onboarding-age','6-8');
@@ -278,7 +346,6 @@ async function acceptance(){
   const match=result.match(/([a-f0-9]{12})/);
   assert.ok(match,'家长首次设置未返回孩子登录代码');
   const learnerCode=match[1];
-  const parent=await parentCookie(server.base,server.env.ALEX_PARENT_PASSWORD);
   const second=await parentAction(server.base,parent,'/api/profiles',{
    nickname:'R54第二孩子',ageBand:'9-12',interests:[]
   });
@@ -336,14 +403,14 @@ async function acceptance(){
   stages.push('pin-revocation-browser-clears-ui');
   return {status:'passed',stages,browser:'chromium-cdp',
    testsBrowserRendered:true,cloudAudioTested:false,rosRuntimeTested:false,
-   realFamilyDataUsed:false};
+   syntheticSpeechRecognition:true,virtualDeviceActionsTested:true,realFamilyDataUsed:false};
  }catch(error){
   primaryError=error;
   throw error;
  }finally{
   const cleanupErrors=[];
   cdp?.close();
-  for(const child of [chrome?.child,server?.child]){
+  for(const child of [chrome?.child,virtualDevice,server?.child]){
    try{await stopProcess(child);}
    catch(error){cleanupErrors.push(error);}
   }
