@@ -71,7 +71,12 @@ test('v0.9 navigation on one device is exclusive and capability revocation is en
     await start(f);await f.registry.approve('parent',f.device.deviceId,[]);
     assert.equal((await feedback(f,{sequence:1,phase:'planning',progress:0,pose:{x:7,y:28,heading:0}})).message,'NAVIGATION_FEEDBACK_NOT_ALLOWED');
     assert.equal((await finish(f)).message,'DEVICE_CAPABILITY_NOT_APPROVED');
-    await f.gateway.cancel('parent',f.job.id);assert.equal(f.gateway.list()[0].status,'cancelled');
+    // R85 撤权反馈即终止任务，不再依赖家长再次取消。
+    assert.equal(f.gateway.list()[0].status,'stopped');
+    assert.equal(f.gateway.list()[0].reason,'Device capability revoked');
+    assert.equal((await f.gateway.cancel('parent',f.job.id)).message,'TASK_ALREADY_TERMINAL');
+    await f.registry.approve('parent',f.device.deviceId,['sim.navigation.goto']);
+    assert.equal((await finish(f)).message,'TASK_ALREADY_TERMINAL');
   }finally{await f.close()}
 });
 test('v0.9 restart retains last pose but never replays unfinished navigation',async()=>{

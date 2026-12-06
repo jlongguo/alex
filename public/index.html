@@ -147,9 +147,10 @@
           <button type="button" id="companion-audio-cancel" class="secondary-btn" disabled>停止录音／播放</button>
         </div>
         <div class="panel" aria-labelledby="reviewed-robot-action-title">
-          <h3 id="reviewed-robot-action-title">R83 · 已确认文字 → 本地模拟机器人</h3>
-          <p class="helper">先核对输入框的文字，再预览并确认动作。仅家长可用此入口移动模拟机器人，儿童可请求急停。聊天、转写和朗读不会自动执行动作。不控制外部设备或实体电机。</p>
+          <h3 id="reviewed-robot-action-title">R85 · 已确认文字 → 模拟设备动作</h3>
+          <p class="helper">先选择目标，再核对文字、预览并确认。仅家长可移动本地或已批准的配对虚拟设备；儿童可触发全局模拟急停。聊天、转写和朗读不会自动执行动作。不控制实体电机。</p>
           <div class="command-form">
+            <label>动作目标 <select id="reviewed-robot-target" aria-label="已确认动作的目标设备" disabled><option value="">本地模拟机器人</option></select></label>
             <button type="button" id="reviewed-robot-preview" class="secondary-btn" disabled>预览动作</button>
             <button type="button" id="reviewed-robot-execute" disabled>确认执行</button>
             <button type="button" id="reviewed-robot-stop" class="secondary-btn" disabled>立即模拟急停</button>

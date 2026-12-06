@@ -30,6 +30,8 @@ export class DeviceGateway {
     this.safety=safety;
     // 只追踪曾使用 SSE 的设备。纯 poll 客户端仍兼容既有心跳协议。
     this.streamEpochs=new Map();this.streamLost=new Set();
+    // 尚未持久化成功的动作不可被 poll 或 SSE ready 读取。
+    this.unpublished=new Set();
     this.jobs=[];this.events=[];this.eventSeq=0;this.listeners=new Map();this.serial=Promise.resolve();
   }
   #exclusive(fn){const op=this.serial.catch(()=>{}).then(fn);this.serial=op.catch(()=>{});return op;}
@@ -88,7 +90,7 @@ export class DeviceGateway {
   }
   list(){return this.jobs.map(j=>({...j,params:{...j.params}}));}
   forDevice(id){return this.list().filter(j=>j.deviceId===id);}
-  pending(id){return this.forDevice(id).filter(j=>j.status==='queued'&&this.safetyAllows(j.safetyRevision??0)&&this.connectionAllows(id,j.connectionRevision??0)&&this.online(id));}
+  pending(id){return this.forDevice(id).filter(j=>j.status==='queued'&&!this.unpublished.has(j.id)&&this.safetyAllows(j.safetyRevision??0)&&this.connectionAllows(id,j.connectionRevision??0)&&this.online(id));}
   online(id){
     const d=this.registry.get(id);
     const seen=d?.lastSeenAt?Date.parse(d.lastSeenAt):0;
@@ -108,7 +110,18 @@ export class DeviceGateway {
     await this.registry.approve(actor,deviceId,caps);
     return {ok:true,deviceId,approvedCapabilities:caps};
   }
-  async dispatch(actor,{deviceId,capability,params,requestId},revision=this.safetyState().revision,connectionRevision=this.connectionRevision(deviceId)){
+  reviewedNavigationTargets(){
+    return this.registry.list().filter(d=>!d.revoked&&d.protocolVersion>=2&&d.capabilities.includes('sim.navigation.goto'))
+      .map(d=>({deviceId:d.id,name:d.name,online:this.online(d.id),protocolVersion:d.protocolVersion}));
+  }
+  reviewedNavigationTarget(deviceId){
+    return this.reviewedNavigationTargets().find(d=>d.deviceId===deviceId)??null;
+  }
+  dispatchReviewedNavigation(actor,data,revision,connectionRevision){
+    return this.dispatch(actor,data,revision,connectionRevision,{reviewedVoice:true});
+  }
+  async dispatch(actor,{deviceId,capability,params,requestId},revision=this.safetyState().revision,connectionRevision=this.connectionRevision(deviceId),{reviewedVoice=false}={}){
+    if(reviewedVoice&&capability!=='sim.navigation.goto')throw Error('INVALID_GATEWAY_ACTION');
     if(actor!=='parent')throw new Error('PARENT_REQUIRED');
     if(!safeString(deviceId,80))throw new Error('INVALID_DEVICE_ID');
     const sanitized=validateVirtualAction(capability,params);
@@ -119,21 +132,28 @@ export class DeviceGateway {
       if(!this.connectionAllows(deviceId,connectionRevision))return {ok:false,message:'DEVICE_CONNECTION_CHANGED'};
       const previous=this.jobs.find(j=>j.actor===actor&&j.requestId===requestId);
       if(previous){
-        if(previous.deviceId!==deviceId||previous.capability!==capability||!sameJson(previous.params,sanitized))return {ok:false,message:'IDEMPOTENCY_CONFLICT'};
+        if(previous.deviceId!==deviceId||previous.capability!==capability||!!previous.reviewedVoice!==reviewedVoice||!sameJson(previous.params,sanitized))return {ok:false,message:'IDEMPOTENCY_CONFLICT'};
         return {ok:true,message:'Existing gateway task',job:{...previous}};
       }
       const device=this.registry.get(deviceId);
       if(!device||device.revoked)throw new Error('UNKNOWN_DEVICE');
       if(!device.capabilities.includes(capability))return {ok:false,message:'DEVICE_CAPABILITY_NOT_APPROVED'};
+      if(reviewedVoice&&device.protocolVersion<2)return {ok:false,message:'REVIEWED_NAVIGATION_PROTOCOL_REQUIRED'};
       if(!this.online(deviceId))return {ok:false,message:'DEVICE_OFFLINE'};
       if(capability==='sim.navigation.goto'&&this.jobs.some(j=>j.deviceId===deviceId&&j.capability===capability&&!terminal.has(j.status)))return {ok:false,message:'DEVICE_NAVIGATION_BUSY'};
       // 活动任务不能被有界历史淘汰，否则停止事件和结果关联会丢失。
       if(this.jobs.length>=200&&!this.jobs.some(j=>terminal.has(j.status)))return {ok:false,message:'GATEWAY_CAPACITY_REACHED'};
       const now=this.clock();
-      const job={id:`job-${randomUUID()}`,actor,deviceId,capability,params:sanitized,requestId,safetyRevision:revision,connectionRevision,status:'queued',createdMs:now,createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),reason:null};
+      const job={id:`job-${randomUUID()}`,actor,deviceId,capability,params:sanitized,requestId,safetyRevision:revision,connectionRevision,...(reviewedVoice?{reviewedVoice:true}:{}),status:'queued',createdMs:now,createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),reason:null};
       this.jobs.unshift(job);if(this.jobs.length>200)this.jobs.splice(this.jobs.findLastIndex(j=>terminal.has(j.status)),1);
       this.#record('job.queued',job);
-      await this.save();
+      this.unpublished.add(job.id);
+      try{await this.save();}catch(error){
+        // 持久化失败时不允许设备领取该动作。内存保留终态以拒绝重复派发。
+        this.#stopJobs([job],'Gateway dispatch persistence failed');
+        try{await this.save();}catch{throw Error('GATEWAY_DISPATCH_PERSISTENCE_FAILED');}
+        throw error;
+      }finally{this.unpublished.delete(job.id);}
       // 落盘等待期间可能急停；过期任务绝不能作为新任务通知设备。
       if(!this.safetyAllows(revision)){
         this.#stopJobs([job],'Simulation safety interlock changed');await this.save();
@@ -142,6 +162,12 @@ export class DeviceGateway {
       if(!this.connectionAllows(deviceId,connectionRevision)){
         this.#stopJobs([job],'Device connection changed');await this.save();
         return {ok:false,message:'DEVICE_CONNECTION_CHANGED'};
+      }
+      const current=this.registry.get(deviceId);
+      if(!current||current.revoked||!current.capabilities.includes(capability)||!this.online(deviceId)||
+        (reviewedVoice&&current.protocolVersion<2)){
+        this.#stopJobs([job],'Device authorization or availability changed');await this.save();
+        return {ok:false,message:'DEVICE_AUTHORIZATION_CHANGED'};
       }
       this.#notify(deviceId,{type:'job.queued',job});
       return {ok:true,message:'Virtual device task queued',job:{...job}};
@@ -168,7 +194,9 @@ export class DeviceGateway {
     // A stale heartbeat or expired task must not produce new success
     // evidence just because the scheduled housekeeping tick has not run.
     const unsafe=!this.safetyAllows(job.safetyRevision??0);
-    const stale=!this.online(job.deviceId)||!this.connectionAllows(job.deviceId,job.connectionRevision??0);
+    const device=this.registry.get(job.deviceId);
+    const stale=!this.online(job.deviceId)||!this.connectionAllows(job.deviceId,job.connectionRevision??0)||
+      !device?.capabilities.includes(job.capability)||(job.reviewedVoice===true&&device.protocolVersion<2);
     const timedOut=this.clock()-job.createdMs>this.timeoutMs;
     if(!unsafe&&!stale&&!timedOut)return true;
     job.status='stopped';
@@ -185,7 +213,11 @@ export class DeviceGateway {
     return this.#exclusive(async()=>{
       const job=this.jobs.find(j=>j.id===jobId&&j.deviceId===deviceId);
       if(!job)throw new Error('UNKNOWN_GATEWAY_JOB');
-      if(!this.registry.get(deviceId)?.capabilities.includes(job.capability))return {ok:false,message:'DEVICE_CAPABILITY_NOT_APPROVED'};
+      if(!this.registry.authenticate(deviceId,token))throw Error('DEVICE_UNAUTHORIZED');
+      if(!this.registry.get(deviceId)?.capabilities.includes(job.capability)){
+        if(!terminal.has(job.status)){this.#stopJobs([job],'Device capability revoked');await this.save();}
+        return {ok:false,message:'DEVICE_CAPABILITY_NOT_APPROVED'};
+      }
       // Terminal acknowledgements remain idempotent only if they were
       // completed before expiry. An already-running device must still pass
       // current heartbeat/deadline checks even for a duplicate 'running'.
@@ -197,7 +229,7 @@ export class DeviceGateway {
       if(job.status===status)return {ok:true,job:{...job},duplicate:true};
       if(status==='running'&&job.status!=='queued')return {ok:false,message:'INVALID_TASK_TRANSITION'};
       if(status==='succeeded'&&job.status!=='running')return {ok:false,message:'INVALID_TASK_TRANSITION'};
-      if(status==='succeeded'&&job.capability==='sim.navigation.goto'&&this.registry.get(deviceId)?.protocolVersion>=2 && (job.telemetry?.phase!=='arrived'||job.telemetry.progress!==100))return {ok:false,message:'NAVIGATION_ARRIVAL_EVIDENCE_REQUIRED'};
+      if(status==='succeeded'&&job.capability==='sim.navigation.goto'&&(job.reviewedVoice===true||this.registry.get(deviceId)?.protocolVersion>=2) && (job.telemetry?.phase!=='arrived'||job.telemetry.progress!==100))return {ok:false,message:'NAVIGATION_ARRIVAL_EVIDENCE_REQUIRED'};
       if(status==='succeeded'&&this.registry.get(deviceId)?.protocolVersion>=3
         &&['display.face','audio.output'].includes(job.capability)
         &&job.presentationEvidence?.phase!=='rendered')
@@ -296,8 +328,13 @@ export class DeviceGateway {
     return this.#exclusive(async()=>{
       const now=this.clock(),ts=new Date(now).toISOString();let changed=0;
       for(const job of this.jobs.filter(j=>!terminal.has(j.status))){
-        if(!this.safetyAllows(job.safetyRevision??0)||now-job.createdMs>this.timeoutMs || !this.online(job.deviceId)){
-          job.status='stopped';job.reason=!this.safetyAllows(job.safetyRevision??0)?'Simulation safety interlock changed':!this.online(job.deviceId)?'Device disconnected or heartbeat stale':'Gateway task timed out';job.updatedAt=ts;changed++;
+        if(!this.safetyAllows(job.safetyRevision??0)||now-job.createdMs>this.timeoutMs || !this.online(job.deviceId)||
+          !this.connectionAllows(job.deviceId,job.connectionRevision??0)||!this.registry.get(job.deviceId)?.capabilities.includes(job.capability)||
+          (job.reviewedVoice===true&&this.registry.get(job.deviceId)?.protocolVersion<2)){
+          const unauthorized=!this.registry.get(job.deviceId)?.capabilities.includes(job.capability)||
+            (job.reviewedVoice===true&&this.registry.get(job.deviceId)?.protocolVersion<2);
+          job.status='stopped';job.reason=!this.safetyAllows(job.safetyRevision??0)?'Simulation safety interlock changed':
+            unauthorized?'Device authorization or protocol changed':!this.online(job.deviceId)||!this.connectionAllows(job.deviceId,job.connectionRevision??0)?'Device disconnected or heartbeat stale':'Gateway task timed out';job.updatedAt=ts;changed++;
           this.#record('job.stopped',job);
           this.#notify(job.deviceId,{type:'job.stopped',job});
         }

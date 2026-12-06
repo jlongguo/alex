@@ -178,3 +178,100 @@ test('R84 实际 HTTP：三台虚拟设备、儿童全局急停、编排终止�
   assert.equal((await req(server.base,'/api/gateway/dispatch',restored,{...cmd,requestId:'r84-http-fresh'})).status,200);
  }finally{if(server)await stop(server.child);await rm(dir,{recursive:true,force:true});}
 });
+
+test('R85 实际 HTTP：配对虚拟设备预览、并发确认、到达反馈、统一取消和急停',{timeout:60000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'alex-r85-http-')),env=envFor(dir);
+ let server=null;
+ try{
+  server=await boot(env);
+  const base=server.base,parent=await login(base,'parent',env.ALEX_PARENT_PASSWORD),
+   child=await login(base,'child',env.ALEX_CHILD_PIN);
+  const code=await req(base,'/api/devices/pair/start',parent,{});
+  const linked=await req(base,'/api/devices/pair/complete',null,{code:code.data.code,name:'R85 virtual target'});
+  assert.equal(linked.status,200);
+  const d=linked.data,caps=['sim.navigation.goto'];
+  assert.equal((await req(base,'/api/devices/capabilities',null,{deviceId:d.deviceId,capabilities:caps,protocolVersion:2},d.token)).status,200);
+  assert.equal((await req(base,'/api/devices/capabilities/approve',parent,{deviceId:d.deviceId,capabilities:caps})).status,200);
+  assert.equal((await req(base,'/api/voice-action/targets',child)).status,403);
+  const targets=await req(base,'/api/voice-action/targets',parent);
+  assert.equal(targets.status,200);assert.deepEqual(targets.data.targets.map(t=>t.deviceId),[d.deviceId]);
+  assert.equal(JSON.stringify(targets.data).includes(d.token),false);
+  const preview=async text=>{
+   const r=await req(base,'/api/voice-action/preview',parent,{text,deviceId:d.deviceId});
+   assert.equal(r.status,200);return {...action(text,r.data.intent.key,r.data),deviceId:d.deviceId};
+  };
+  const data=await preview('去书桌');
+  assert.equal((await req(base,'/api/voice-action/execute',child,data)).status,403);
+  assert.equal((await req(base,'/api/voice-action/execute',parent,{...data,deviceId:'dev-00000000-0000-0000-0000-000000000000'})).status,400);
+  const [a,b]=await Promise.all([req(base,'/api/voice-action/execute',parent,data),req(base,'/api/voice-action/execute',parent,data)]);
+  assert.equal(a.status,200);assert.equal(b.status,200);assert.equal(a.data.task.id,b.data.task.id);
+  const id=a.data.task.id,statusPath='/api/voice-action/status?taskId='+id;
+  assert.equal((await req(base,'/api/voice-action/status?taskId='+id,child)).status,403);
+  const feedback=(status)=>req(base,'/api/gateway/result',null,{deviceId:d.deviceId,jobId:id,status},d.token);
+  assert.equal((await feedback('running')).status,200);
+  assert.equal((await feedback('succeeded')).status,409);
+  assert.equal((await req(base,statusPath,parent)).data.task.simulatedArrivalReported,false);
+  const {MAP}=await import('../dist/robot/map.js');
+  const {SIM_MAP_VERSION}=await import('../scripts/navigation-simulator.mjs');
+  for(const [sequence,phase,progress,point] of [[1,'planning',0,MAP.destinations.dock],[2,'arrived',100,MAP.destinations.study_desk]]){
+   assert.equal((await req(base,'/api/gateway/telemetry',null,{deviceId:d.deviceId,jobId:id,sequence,phase,progress,pose:{x:point.x,y:point.y,heading:0},mapVersion:SIM_MAP_VERSION},d.token)).status,200);
+  }
+  assert.equal((await feedback('succeeded')).status,200);
+  const completed=(await req(base,statusPath,parent)).data.task;
+  assert.equal(completed.status,'succeeded');assert.equal(completed.simulatedArrivalReported,true);assert.equal(completed.physicalActionVerified,false);
+  const second=await req(base,'/api/voice-action/execute',parent,await preview('去客厅'));
+  assert.equal(second.status,200);
+  assert.equal((await req(base,'/api/voice-action/cancel',parent,{taskId:second.data.task.id})).data.task.status,'cancelled');
+  const old=await preview('去故事角');
+  assert.equal((await req(base,'/api/safety/stop',child,{})).status,200);
+  assert.equal((await req(base,'/api/safety/reset',parent,{})).status,200);
+  assert.equal((await req(base,'/api/voice-action/execute',parent,old)).status,400);
+  assert.equal((await req(base,'/api/gateway/jobs',parent)).data.jobs.length,2);
+  await stop(server.child);server=null;
+  server=await boot(env);
+  const restored=await login(server.base,'parent',env.ALEX_PARENT_PASSWORD);
+  assert.equal((await req(server.base,statusPath,restored)).data.task.simulatedArrivalReported,true);
+  assert.equal((await req(server.base,'/api/voice-action/execute',restored,data)).status,400);
+ }finally{if(server)await stop(server.child);await rm(dir,{recursive:true,force:true});}
+});
+
+test('R85 真实虚拟设备进程从确认入口执行网格导航并回报模拟到达',{timeout:60000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'alex-r85-client-')),env=envFor(dir);
+ let server=null,sim=null,simLog='';
+ try{
+  server=await boot(env);
+  const base=server.base,parent=await login(base,'parent',env.ALEX_PARENT_PASSWORD);
+  const pairing=await req(base,'/api/devices/pair/start',parent,{});
+  const linked=await req(base,'/api/devices/pair/complete',null,{code:pairing.data.code,name:'R85 grid client'});
+  assert.equal(linked.status,200);
+  const d=linked.data;
+  sim=spawn(process.execPath,['scripts/virtual-device.mjs'],{cwd,env:{...process.env,...env,ALEX_BASE_URL:base,
+   ALEX_DEVICE_ID:d.deviceId,ALEX_DEVICE_TOKEN:d.token,ALEX_NAV_BACKEND:'grid',ALEX_SIM_STEP_MS:'25',ALEX_SIM_OBSTACLE:'0'},stdio:['ignore','pipe','pipe']});
+  sim.stdout.setEncoding('utf8');sim.stderr.setEncoding('utf8');
+  sim.stdout.on('data',chunk=>{simLog=(simLog+chunk).slice(-2048);});
+  sim.stderr.on('data',chunk=>{simLog=(simLog+chunk).slice(-2048);});
+  let announced=false;
+  for(let i=0;i<100;i++){
+   if(sim.exitCode!==null||sim.signalCode!==null)throw Error('R85_CLIENT_EXIT');
+   if(simLog.includes('waiting for parent capability approval')){announced=true;break;}
+   await sleep(50);
+  }
+  assert.equal(announced,true);
+  assert.equal((await req(base,'/api/devices/capabilities/approve',parent,{deviceId:d.deviceId,capabilities:['sim.navigation.goto']})).status,200);
+  const p=await req(base,'/api/voice-action/preview',parent,{text:'去书桌',deviceId:d.deviceId});
+  assert.equal(p.status,200);
+  const result=await req(base,'/api/voice-action/execute',parent,{...action('去书桌',p.data.intent.key,p.data),deviceId:d.deviceId});
+  assert.equal(result.status,200);
+  const path='/api/voice-action/status?taskId='+result.data.task.id;
+  let task=null;
+  for(let i=0;i<200;i++){
+   const r=await req(base,path,parent);
+   assert.equal(r.status,200);task=r.data.task;
+   if(['succeeded','failed','stopped','cancelled'].includes(task.status))break;
+   await sleep(50);
+  }
+  assert.equal(task?.status,'succeeded');assert.equal(task.simulatedArrivalReported,true);
+  assert.equal(task.physicalActionVerified,false);assert.equal(task.progress,100);
+  assert.equal((await req(base,'/api/gateway/jobs',parent)).data.jobs.length,1);
+ }finally{if(sim)await stop(sim);if(server)await stop(server.child);await rm(dir,{recursive:true,force:true});}
+});

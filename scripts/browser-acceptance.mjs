@@ -25,20 +25,13 @@ const envFiles={
  ALEX_SKILL_TRANSACTIONS_FILE:'transactions.json',
  ALEX_SKILL_BATCH_WAL_FILE:'batch-wal.json',
  GATEWAY_FILE:'gateway.json',WORKFLOW_FILE:'workflows.json',
- PLAN_FILE:'plans.json',PROPOSAL_FILE:'proposals.json'
+ PLAN_FILE:'plans.json',PROPOSAL_FILE:'proposals.json',
+ ALEX_RELEASE_APPROVAL_FILE:'release-approvals.json',ALEX_SERVER_LOCK_FILE:'server.lock'
 };
 const timeout=async(promise,ms,label)=>Promise.race([
  promise,
  delay(ms).then(()=>{throw Error('R54_TIMEOUT_'+label);})
 ]);
-async function freePort(){
- const server=createServer();
- server.listen(0,'127.0.0.1');
- await once(server,'listening');
- const port=server.address().port;
- await new Promise((resolve,reject)=>server.close(err=>err?reject(err):resolve()));
- return port;
-}
 function findChrome(){
  const preferred=[process.env.CHROME_BIN,
   '/usr/bin/google-chrome','/usr/bin/google-chrome-stable',
@@ -53,6 +46,14 @@ function findChrome(){
  }
  throw Error('R54_CHROMIUM_NOT_INSTALLED: 需在 CI 或本机安装 Chromium/Chrome，不能将缺失浏览器视为测试通过');
 }
+async function freePort(){
+ const server=createServer();
+ server.listen(0,'127.0.0.1');
+ await once(server,'listening');
+ const port=server.address().port;
+ await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+ return port;
+}
 async function stopProcess(child,signal='SIGTERM'){
  if(!child||child.exitCode!==null||child.signalCode!==null)return;
  const exiting=once(child,'exit');
@@ -60,25 +61,30 @@ async function stopProcess(child,signal='SIGTERM'){
  await timeout(exiting,8000,'STOP_CHILD');
 }
 async function startAlex(dir){
- const port=await freePort();
  const env={
-  PORT:String(port),AUTH_MODE:'local',ALEX_PARENT_PASSWORD:'r54-only-test-parent-password',
+  HOST:'127.0.0.1',PORT:'0',AUTH_MODE:'local',ALEX_PARENT_PASSWORD:'r54-only-test-parent-password',
   ALEX_CHILD_PIN:'778844',ALEX_CONVERSATION_PERSIST:'1',AGENT_PROVIDER:'rules',
   ALEX_CHAT_PROVIDER:'offline',ALEX_AUDIO_PROVIDER:'disabled',
   ALEX_REALTIME_PROVIDER:'disabled',ALEX_SPEECH_STREAM_PROVIDER:'disabled',
   ...Object.fromEntries(Object.entries(envFiles).map(([key,name])=>[key,join(dir,name)]))
  };
  const child=spawn(process.execPath,['scripts/server.mjs'],{
-  cwd:project,env:{...process.env,...env},stdio:['ignore','ignore','pipe']
+  cwd:project,env:{...process.env,...env},stdio:['ignore','pipe','pipe']
  });
- let stderr='';
- child.stderr.setEncoding('utf8');
- child.stderr.on('data',chunk=>{if(stderr.length<1600)stderr+=chunk.slice(0,1600);});
- const base='http://127.0.0.1:'+port;
+ let stderr='',stdout='',base=null,spawnError=null;
+ child.once('error',error=>{spawnError=error;});
+ child.stderr.setEncoding('utf8');child.stdout.setEncoding('utf8');
+ child.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-2400);});
+ child.stdout.on('data',chunk=>{
+  stdout=(stdout+chunk).slice(-4096);
+  const match=stdout.match(/Home Agent OS ready → (http:\/\/127\.0\.0\.1:\d+)\r?\n/);
+  if(match)base=match[1];
+ });
  let lastError=null;
  for(let i=0;i<140;i++){
-  if(child.exitCode!==null)throw Error('R54_ALEX_EXITED:'+stderr);
-  try{if((await fetch(base+'/api/health')).ok)return {child,base,env};}
+  if(spawnError)throw spawnError;
+  if(child.exitCode!==null||child.signalCode!==null)throw Error('R54_ALEX_EXITED:'+stderr);
+  try{if(base&&(await fetch(base+'/api/health',{signal:AbortSignal.timeout(1000)})).ok)return {child,base,env};}
   catch(err){lastError=err;}
   await delay(60);
  }
@@ -89,9 +95,8 @@ async function startChrome(root){
  const executable=findChrome();
  const data=join(root,'chrome-data');
  await mkdir(data);
- // 使用显式 localhost 端口并直接探测 CDP HTTP endpoint，避免依赖
- // DevToolsActivePort 文件的创建时序。GitHub hosted runner 偶发会在该文件
- // 出现前卡在无效 D-Bus session 地址初始化，导致浏览器验收假性超时。
+ // R70 使用显式回环端口；先确认本次子进程已绑定，再探测 CDP，
+ // 以免端口释放到 Chromium 绑定的间隙被其他进程占用后出现误通过。
  const port=await freePort();
  const args=[
   '--headless=new','--no-first-run','--no-default-browser-check',
@@ -111,18 +116,33 @@ async function startChrome(root){
  const child=spawn(executable,args,{
   env:chromeEnv,stdio:['ignore','ignore','pipe']
  });
- let stderr='',lastError=null;
+ let stderr='',lastError=null,announcedPort=null,spawnError=null;
+ child.once('error',error=>{spawnError=error;});
  child.stderr.setEncoding('utf8');
- child.stderr.on('data',chunk=>{if(stderr.length<2400)stderr+=chunk.slice(0,2400);});
+ child.stderr.on('data',chunk=>{
+  stderr=(stderr+chunk).slice(-8192);
+  const match=stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\/devtools\/browser\//);
+  if(match)announcedPort=Number(match[1]);
+ });
+ const deadline=performance.now()+25000;
  for(let i=0;i<180;i++){
-  if(child.exitCode!==null)throw Error('R54_CHROME_EXITED:'+stderr);
+  if(spawnError)throw spawnError;
+  if(child.exitCode!==null||child.signalCode!==null)throw Error('R54_CHROME_EXITED:'+stderr);
+  if(performance.now()>=deadline)break;
   try{
+   if(announcedPort!==port){await delay(70);continue;}
    const tabs=await getLoopbackJson('http://127.0.0.1:'+port+'/json/list',
     {timeoutMs:500});
    const target=Array.isArray(tabs)
     ?tabs.find(tab=>tab.type==='page'&&tab.webSocketDebuggerUrl)
     :null;
-   if(target)return {child,target:target.webSocketDebuggerUrl};
+   if(target){
+    const url=new URL(target.webSocketDebuggerUrl);
+    if(url.protocol!=='ws:'||url.hostname!=='127.0.0.1'||Number(url.port)!==port||!url.pathname.startsWith('/devtools/page/'))
+     throw Error('R54_INVALID_DEVTOOLS_TARGET');
+    if(child.exitCode===null&&child.signalCode===null&&performance.now()<deadline)
+     return {child,target:url.href};
+   }
   }catch(error){
    if(!(error instanceof Error))throw error;
    lastError=error;
