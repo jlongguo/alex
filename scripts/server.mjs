@@ -1651,8 +1651,9 @@ function shutdown(){
   try{
     await safetyDrain;
     await store.save(core.snapshot());
-    // 放行下一实例前必须确保 Skill 注册表、信任库及两套 WAL 无待落盘写入。
+    // 放行下一实例前等待网关断线停止、请求账本与 Skill 相关写入落盘。
     await Promise.all([
+      gateway.flush(),
       skillPackages.store.flush(),
       skillPackageTrust.store.flush(),
       skillTransactions.store.flush(),

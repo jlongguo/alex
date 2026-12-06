@@ -74,7 +74,7 @@ export class DeviceGateway {
   }
   async load(){
     const snapshot=await this.store.load();if(!snapshot)return;
-    if(snapshot.schemaVersion!==1||!Array.isArray(snapshot.jobs)||snapshot.jobs.length>200)throw new Error('INVALID_GATEWAY_STATE');
+    if(![1,2].includes(snapshot.schemaVersion)||!Array.isArray(snapshot.jobs)||snapshot.jobs.length>200)throw new Error('INVALID_GATEWAY_STATE');
     if(snapshot.events!==undefined){
       if(!Number.isSafeInteger(snapshot.eventSeq)||snapshot.eventSeq<0
        ||!Array.isArray(snapshot.events)||snapshot.events.length>500)
@@ -102,7 +102,8 @@ export class DeviceGateway {
       return {...j,status:terminal.has(j.status)?j.status:'stopped',reason:terminal.has(j.status)?j.reason:'Interrupted by server restart; not replayed',updatedAt:terminal.has(j.status)?j.updatedAt:new Date(this.clock()).toISOString()};
     });
     const receipts=snapshot.requestReceipts;
-    if(receipts!==undefined&&(!Array.isArray(receipts)||receipts.length>receiptLimit))
+    // v2 必须保留账本，避免损坏的快照被按只含近期任务的旧格式加载。
+    if((snapshot.schemaVersion===2||receipts!==undefined)&&(!Array.isArray(receipts)||receipts.length>receiptLimit))
       throw Error('INVALID_GATEWAY_REQUEST_RECEIPTS');
     const requestReceipts=new Map(),receiptIds=new Set();
     for(const row of receipts??[]){
@@ -131,8 +132,9 @@ export class DeviceGateway {
       await this.save();
     }
   }
-  save(){return this.store.save({schemaVersion:1,jobs:this.jobs,eventSeq:this.eventSeq,events:this.events,
+  save(){return this.store.save({schemaVersion:2,jobs:this.jobs,eventSeq:this.eventSeq,events:this.events,
     requestReceipts:[...this.#receipts.values()]});}
+  async flush(){await this.serial;await this.store.flush();}
   #record(type,job){
     const entry={seq:++this.eventSeq,type,deviceId:job.deviceId,jobId:job.id,
       requestId:job.requestId,status:job.status,at:new Date(this.clock()).toISOString()};

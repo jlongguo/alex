@@ -157,7 +157,11 @@ test('R86 迁移旧快照的保留任务，服务重启停止旧动作并要求�
  const f=await fixture(t),a=f.attach();
  const {job}=await f.dispatch('r86-before-restart');
  const snapshot=JSON.parse(await readFile(f.file,'utf8'));
+ assert.equal(snapshot.schemaVersion,2);
  delete snapshot.requestReceipts;
+ await writeFile(f.file,JSON.stringify(snapshot));
+ await assert.rejects(f.restart(),/INVALID_GATEWAY_REQUEST_RECEIPTS/);
+ snapshot.schemaVersion=1;
  await writeFile(f.file,JSON.stringify(snapshot));
  const restarted=(await f.restart()).gateway;
  assert.equal(restarted.online(f.device.deviceId),false);
