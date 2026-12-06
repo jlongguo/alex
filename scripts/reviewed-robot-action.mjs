@@ -141,7 +141,8 @@ export class ReviewedRobotActionReviews {
    const device=this.gateway.reviewedNavigationTarget(data.deviceId);
    if(!device||!device.online)return {ok:false,message:'REVIEWED_ACTION_DEVICE_UNAVAILABLE',...remoteFlags};
    if(!this.gateway.safetyAllows(core.reviewSafetyRevision()))return {ok:false,message:'SIM_SAFETY_INTERLOCK_ACTIVE',...remoteFlags};
-   target={deviceId:device.deviceId,name:device.name,connectionRevision:this.gateway.connectionRevision(device.deviceId)};
+   target={deviceId:device.deviceId,name:device.name,connectionRevision:this.gateway.connectionRevision(device.deviceId),
+    authorizationRevision:this.gateway.authorizationRevision(device.deviceId)};
   }
   if(!result.ok)return result;
   const now=this.#sweep();
@@ -195,6 +196,8 @@ export class ReviewedRobotActionReviews {
     data.text.length>500||record.textDigest!==this.#hash(data.text))fail('INVALID_REVIEWED_ACTION_REVIEW');
   if(record.revision!==core.reviewSafetyRevision()||!this.gateway.safetyAllows(record.revision)||
     !this.gateway.connectionAllows(data.deviceId,record.target.connectionRevision))fail('INVALID_REVIEWED_ACTION_STALE_REVIEW');
+  if(this.gateway.authorizationRevision(data.deviceId)!==record.target.authorizationRevision)
+   return {ok:false,message:'DEVICE_AUTHORIZATION_CHANGED',...remoteFlags};
   if(record.completedTaskId){
    const {task}=readReviewedGatewayTask(this.gateway,actor,record.completedTaskId);
    return {ok:true,intent:record.intent,task,message:task.message,...remoteFlags};

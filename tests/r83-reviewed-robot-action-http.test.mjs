@@ -275,3 +275,76 @@ test('R85 真实虚拟设备进程从确认入口执行网格导航并回报模�
   assert.equal((await req(base,'/api/gateway/jobs',parent)).data.jobs.length,1);
  }finally{if(sim)await stop(sim);if(server)await stop(server.child);await rm(dir,{recursive:true,force:true});}
 });
+
+test('R86 同一虚拟设备进程经历服务重启，旧导航停止，新确认可执行',{timeout:45000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'alex-r86-reconnect-')),env=envFor(dir);
+ let server=null,sim=null;
+ try{
+  server=await boot(env);
+  const base=server.base;
+  let parent=await login(base,'parent',env.ALEX_PARENT_PASSWORD);
+  const pairing=await req(base,'/api/devices/pair/start',parent,{});
+  const linked=await req(base,'/api/devices/pair/complete',null,{code:pairing.data.code,name:'R86 网格设备'});
+  assert.equal(linked.status,200);
+  const {deviceId,token}=linked.data;
+  sim=spawn(process.execPath,['scripts/virtual-device.mjs'],{cwd,env:{...process.env,...env,ALEX_BASE_URL:base,
+   ALEX_DEVICE_ID:deviceId,ALEX_DEVICE_TOKEN:token,ALEX_NAV_BACKEND:'grid',ALEX_SIM_STEP_MS:'250',ALEX_SIM_OBSTACLE:'0'},
+   stdio:['ignore','pipe','ignore']});
+  let visits=0,lines='';
+  sim.stdout.setEncoding('utf8');
+  sim.stdout.on('data',chunk=>{
+   lines+=chunk;const ready=lines.split('\n');lines=ready.pop()??'';
+   visits+=ready.filter(line=>line.includes('waiting for parent capability approval')).length;
+  });
+  const until=async(check,message)=>{
+   for(let i=0;i<160;i++){
+    assert.equal(sim.exitCode,null,'虚拟设备进程应保持运行');
+    if(await check())return;
+    await sleep(50);
+   }
+   assert.fail(message);
+  };
+  await until(()=>visits===1,'初次连接必须获得租约');
+  const duplicateStream=await req(base,'/api/gateway/stream?deviceId='+deviceId,null,undefined,token);
+  assert.equal(duplicateStream.status,409);
+  assert.equal(duplicateStream.data.error,'DEVICE_LEASE_ALREADY_ACTIVE');
+  assert.equal((await req(base,'/api/gateway/poll?deviceId='+deviceId,null,undefined,token)).status,409);
+  assert.equal((await req(base,'/api/devices/heartbeat',null,{deviceId},token)).status,409);
+  const lastSeen=async()=>(await req(base,'/api/devices',parent)).data.devices.find(d=>d.id===deviceId).lastSeenAt;
+  const announcedAt=await lastSeen();
+  await until(async()=>Date.parse(await lastSeen())>Date.parse(announcedAt),'设备进程应续约并更新心跳');
+  assert.equal((await req(base,'/api/devices/capabilities/approve',parent,{deviceId,capabilities:['sim.navigation.goto']})).status,200);
+  const confirm=async text=>{
+   const p=await req(base,'/api/voice-action/preview',parent,{text,deviceId});
+   assert.equal(p.status,200);
+   return {...action(text,p.data.intent.key,p.data),deviceId};
+  };
+  const execute=data=>req(base,'/api/voice-action/execute',parent,data);
+  const read=id=>req(base,'/api/voice-action/status?taskId='+id,parent);
+  const previous=await confirm('去书桌'),started=await execute(previous);
+  assert.equal(started.status,200);
+  const oldId=started.data.task.id;
+  await until(async()=>{
+   const {data}=await read(oldId);
+   return data.task.status==='running'&&data.task.progress>0;
+  },'需要在导航执行中断开');
+  await stop(server.child);server=null;
+  server=await boot({...env,PORT:new URL(base).port});
+  assert.equal(server.base,base);
+  parent=await login(base,'parent',env.ALEX_PARENT_PASSWORD);
+  await until(()=>visits>=2,'同一设备进程应自动重连并获得新租约');
+  const old=await read(oldId);
+  assert.equal(old.data.task.status,'stopped');
+  assert.equal(old.data.task.simulatedArrivalReported,false);
+  assert.equal((await execute(previous)).status,400);
+  assert.equal((await req(base,'/api/gateway/jobs',parent)).data.jobs.length,1);
+
+  const fresh=await execute(await confirm('回充电基站'));
+  assert.equal(fresh.status,200);
+  const newId=fresh.data.task.id;
+  assert.notEqual(newId,oldId);
+  await until(async()=>(await read(newId)).data.task.status==='succeeded','新确认应取得模拟到达');
+  assert.equal((await read(newId)).data.task.physicalActionVerified,false);
+  assert.equal((await read(oldId)).data.task.status,'stopped');
+ }finally{if(sim)await stop(sim);if(server)await stop(server.child);await rm(dir,{recursive:true,force:true});}
+});
