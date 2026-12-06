@@ -3,9 +3,10 @@
 import assert from 'node:assert/strict';
 import {spawn,spawnSync} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp,rm,mkdir,readFile} from 'node:fs/promises';
+import {mkdtemp,rm,mkdir} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
+import {createServer} from 'node:net';
 import {existsSync} from 'node:fs';
 import {getLoopbackJson} from './loopback-http.mjs';
 
@@ -44,6 +45,14 @@ function findChrome(){
   if(cmd.status===0&&cmd.stdout.trim())return cmd.stdout.trim();
  }
  throw Error('R54_CHROMIUM_NOT_INSTALLED: 需在 CI 或本机安装 Chromium/Chrome，不能将缺失浏览器视为测试通过');
+}
+async function freePort(){
+ const server=createServer();
+ server.listen(0,'127.0.0.1');
+ await once(server,'listening');
+ const port=server.address().port;
+ await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+ return port;
 }
 async function stopProcess(child,signal='SIGTERM'){
  if(!child||child.exitCode!==null||child.signalCode!==null)return;
@@ -86,15 +95,15 @@ async function startChrome(root){
  const executable=findChrome();
  const data=join(root,'chrome-data');
  await mkdir(data);
- // 由 Chromium 自己绑定动态端口，避免先探测后释放端口的 TOCTOU。
- // 独立 profile 中的 DevToolsActivePort 和当前子进程 stderr 均可发现实际端口；
- // 必须成功读取 CDP 页面后才算就绪，不能以单个日志或文件替代浏览器验收。
+ // R70 使用显式回环端口；先确认本次子进程已绑定，再探测 CDP，
+ // 以免端口释放到 Chromium 绑定的间隙被其他进程占用后出现误通过。
+ const port=await freePort();
  const args=[
   '--headless=new','--no-first-run','--no-default-browser-check',
   '--disable-background-networking','--disable-extensions','--disable-sync',
   '--disable-dev-shm-usage','--disable-gpu',
   '--remote-debugging-address=127.0.0.1',
-  '--remote-debugging-port=0',
+  '--remote-debugging-port='+port,
   '--remote-allow-origins=*','--user-data-dir='+data,
   '--no-sandbox','about:blank'
  ];
@@ -107,26 +116,21 @@ async function startChrome(root){
  const child=spawn(executable,args,{
   env:chromeEnv,stdio:['ignore','ignore','pipe']
  });
- let stderr='',lastError=null,port=null,spawnError=null;
+ let stderr='',lastError=null,announcedPort=null,spawnError=null;
  child.once('error',error=>{spawnError=error;});
  child.stderr.setEncoding('utf8');
  child.stderr.on('data',chunk=>{
   stderr=(stderr+chunk).slice(-8192);
   const match=stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\/devtools\/browser\//);
-  if(match&&Number(match[1])>0&&Number(match[1])<=65535)port=Number(match[1]);
+  if(match)announcedPort=Number(match[1]);
  });
- const deadline=Date.now()+25000;
- while(Date.now()<deadline){
+ const deadline=performance.now()+25000;
+ for(let i=0;i<180;i++){
   if(spawnError)throw spawnError;
   if(child.exitCode!==null||child.signalCode!==null)throw Error('R54_CHROME_EXITED:'+stderr);
+  if(performance.now()>=deadline)break;
   try{
-   if(port===null){
-    try{
-     const value=(await readFile(join(data,'DevToolsActivePort'),'utf8')).split(/\r?\n/)[0];
-     if(/^\d{1,5}$/.test(value)&&Number(value)>0&&Number(value)<=65535)port=Number(value);
-    }catch(error){if(error.code!=='ENOENT')throw error;}
-   }
-   if(port===null){await delay(70);continue;}
+   if(announcedPort!==port){await delay(70);continue;}
    const tabs=await getLoopbackJson('http://127.0.0.1:'+port+'/json/list',
     {timeoutMs:500});
    const target=Array.isArray(tabs)
@@ -136,7 +140,8 @@ async function startChrome(root){
     const url=new URL(target.webSocketDebuggerUrl);
     if(url.protocol!=='ws:'||url.hostname!=='127.0.0.1'||Number(url.port)!==port||!url.pathname.startsWith('/devtools/page/'))
      throw Error('R54_INVALID_DEVTOOLS_TARGET');
-    return {child,target:url.href};
+    if(child.exitCode===null&&child.signalCode===null&&performance.now()<deadline)
+     return {child,target:url.href};
    }
   }catch(error){
    if(!(error instanceof Error))throw error;
