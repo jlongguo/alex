@@ -289,7 +289,8 @@ const errorStatus = (message) => ['CHAT_MODEL_REQUIRED','COMPANION_TURN_CANCELLE
   'SKILL_BATCH_NO_CHANGES',
   'RELEASE_CANDIDATE_REQUIRED','RELEASE_CANDIDATE_CHANGED',
   'RELEASE_APPROVAL_HUMAN_CHECKS_INCOMPLETE',
-  'RELEASE_APPROVAL_IDEMPOTENCY_CONFLICT'].includes(message)?409:
+  'RELEASE_APPROVAL_IDEMPOTENCY_CONFLICT','DEVICE_AUTHORIZATION_PENDING',
+  'DEVICE_LEASE_ALREADY_ACTIVE','DEVICE_LEASE_DOWNGRADE_DENIED','DEVICE_CONNECTION_LIMIT'].includes(message)?409:
   ['AUDIO_SERVER_BUSY','VOICE_TURN_SERVER_BUSY','SPEECH_LEDGER_PERSIST_FAILED','PROVIDER_USAGE_JOURNAL_WRITE_FAILED','PROVIDER_USAGE_JOURNAL_FULL','PROVIDER_BILLING_STORE_WRITE_FAILED','PROVIDER_BILLING_STORE_FULL','PROVIDER_BILLING_NOT_CONFIGURED',
   'RELEASE_APPROVAL_LEDGER_FULL','REVIEWED_ACTION_REVIEW_LIMIT'].includes(message)?503:['CHILD_CLOUD_TEXT_DISABLED','CHILD_CLOUD_AUDIO_DISABLED',
   'AUDIO_TURN_FORBIDDEN','REALTIME_SESSION_FORBIDDEN',
@@ -450,17 +451,25 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
     const deviceId=new URL(req.url,`http://${incomingHost}`).searchParams.get('deviceId');
     const token=req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
     if(!devices.authenticate(deviceId,token)){send(res,401,{ok:false,error:'DEVICE_UNAUTHORIZED'});return;}
-    if(pathname==='/api/gateway/poll'){send(res,200,{ok:true,jobs:gateway.pending(deviceId)});return;}
-    res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no'});
-    const detach=gateway.attach(deviceId,token,res);deviceStreamClients.add(res);
+    if(pathname==='/api/gateway/poll'){
+      if(devices.get(deviceId)?.protocolVersion===4){send(res,409,{ok:false,error:'DEVICE_LEASE_STREAM_REQUIRED'});return;}
+      send(res,200,{ok:true,jobs:gateway.pending(deviceId)});return;
+    }
+    // 先让 attach 检查是否可领取租约；重复连接必须能收到 JSON 409。
+    res.setHeader('Content-Type','text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control','no-cache, no-transform');
+    res.setHeader('Connection','keep-alive');
+    res.setHeader('X-Accel-Buffering','no');
+    const detach=gateway.attach(deviceId,token,res);
+    deviceStreamClients.add(res);
     const keepAlive=setInterval(()=>{if(!devices.authenticate(deviceId,token)){res.end();return;}try{res.write(': heartbeat\n\n');}catch{res.end();}},10000);
     req.on('close',()=>{clearInterval(keepAlive);Promise.resolve(detach()).catch(error=>console.error('Gateway disconnect:',error.message));deviceStreamClients.delete(res);});return;
   }
   if(req.method==='POST' && pathname==='/api/devices/heartbeat'){
     const data=await body(req);
     const token=req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
-    const result=await devices.heartbeat(data.deviceId,token);
-    send(res,200,result);return;
+    const result=await gateway.heartbeat(data.deviceId,token,data.leaseId);
+    send(res,result.ok?200:409,result);return;
   }
   // Authentication and actor binding are enforced before any private API.
   const isPrivate=pathname.startsWith('/api/') && pathname!=='/api/health';

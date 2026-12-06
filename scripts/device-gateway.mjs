@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {JsonStateStore} from './state-store.mjs';
 import {MAP, occupied} from '../dist/robot/map.js';
 import {SIM_MAP_VERSION} from './navigation-simulator.mjs';
@@ -9,6 +9,13 @@ export const VIRTUAL_CAPABILITIES=Object.freeze(['sim.navigation.goto','display.
 const destinations=['dock','study_desk','sofa','story_corner'];
 const faces=['neutral','happy','sleepy'];
 const terminal=new Set(['succeeded','failed','stopped','cancelled']);
+const requestPattern=/^[a-zA-Z0-9_-]{8,100}$/;
+const jobPattern=/^job-[0-9a-f-]{36}$/;
+const receiptLimit=4096;
+const leaseMs=15_000;
+const receiptKey=(actor,requestId)=>actor+':'+requestId;
+const actionDigest=(deviceId,capability,params,reviewedVoice)=>
+  createHash('sha256').update(JSON.stringify([deviceId,capability,params,reviewedVoice])).digest('hex');
 const safeString=(s,max)=>typeof s==='string'&&s.length>0&&s.length<=max;
 const sameJson=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const validateCapabilities=c=>{
@@ -25,9 +32,12 @@ export function validateVirtualAction(capability,params){
 }
 
 export class DeviceGateway {
-  constructor(file,registry,{clock=()=>Date.now(),freshMs=30_000,timeoutMs=60_000,safety=()=>({locked:false,revision:0})}={}){
+  #receipts=new Map();
+  #leases=new Map();
+  #authorizationPending=new Set();
+  constructor(file,registry,{clock=()=>Date.now(),leaseClock=()=>performance.now(),freshMs=30_000,timeoutMs=60_000,safety=()=>({locked:false,revision:0})}={}){
     this.store=new JsonStateStore(file);this.registry=registry;this.clock=clock;this.freshMs=freshMs;this.timeoutMs=timeoutMs;
-    this.safety=safety;
+    this.safety=safety;this.leaseClock=leaseClock;
     // 只追踪曾使用 SSE 的设备。纯 poll 客户端仍兼容既有心跳协议。
     this.streamEpochs=new Map();this.streamLost=new Set();
     // 尚未持久化成功的动作不可被 poll 或 SSE ready 读取。
@@ -38,7 +48,30 @@ export class DeviceGateway {
   safetyState(){return this.safety();}
   safetyAllows(revision){const state=this.safetyState();return state.locked===false&&state.revision===revision;}
   connectionRevision(id){return this.streamEpochs.get(id)??0;}
-  connectionAllows(id,revision){return !this.streamLost.has(id)&&this.connectionRevision(id)===revision;}
+  connectionAllows(id,revision){
+    return !this.streamLost.has(id)&&this.connectionRevision(id)===revision&&
+      (this.registry.get(id)?.protocolVersion!==4||!!this.#activeLease(id));
+  }
+  authorizationRevision(id){return this.registry.get(id)?.authorizationRevision??0;}
+  #activeLease(id){
+    const lease=this.#leases.get(id);
+    return lease&&lease.expiresAt>this.leaseClock()?lease:null;
+  }
+  #leaseAllows(id,leaseId){
+    return this.registry.get(id)?.protocolVersion!==4||
+      (typeof leaseId==='string'&&this.#activeLease(id)?.id===leaseId);
+  }
+  async heartbeat(id,token,leaseId){
+    if(this.registry.get(id)?.protocolVersion!==4)return this.registry.heartbeat(id,token);
+    if(!this.registry.authenticate(id,token))throw Error('DEVICE_UNAUTHORIZED');
+    const lease=this.#activeLease(id);
+    if(!lease||lease.id!==leaseId)return {ok:false,message:'DEVICE_LEASE_REQUIRED'};
+    await this.registry.heartbeat(id,token);
+    if(this.#activeLease(id)!==lease||!this.registry.authenticate(id,token))
+      return {ok:false,message:'DEVICE_LEASE_REQUIRED'};
+    lease.expiresAt=this.leaseClock()+leaseMs;
+    return {ok:true,deviceId:id,leaseTtlMs:leaseMs};
+  }
   async load(){
     const snapshot=await this.store.load();if(!snapshot)return;
     if(snapshot.schemaVersion!==1||!Array.isArray(snapshot.jobs)||snapshot.jobs.length>200)throw new Error('INVALID_GATEWAY_STATE');
@@ -68,13 +101,38 @@ export class DeviceGateway {
       validateVirtualAction(j.capability,j.params);ids.add(j.id);
       return {...j,status:terminal.has(j.status)?j.status:'stopped',reason:terminal.has(j.status)?j.reason:'Interrupted by server restart; not replayed',updatedAt:terminal.has(j.status)?j.updatedAt:new Date(this.clock()).toISOString()};
     });
+    const receipts=snapshot.requestReceipts;
+    if(receipts!==undefined&&(!Array.isArray(receipts)||receipts.length>receiptLimit))
+      throw Error('INVALID_GATEWAY_REQUEST_RECEIPTS');
+    const requestReceipts=new Map(),receiptIds=new Set();
+    for(const row of receipts??[]){
+      if(!row||!['parent','child'].includes(row.actor)||typeof row.requestId!=='string'||!requestPattern.test(row.requestId)||
+        typeof row.jobId!=='string'||!jobPattern.test(row.jobId)||typeof row.digest!=='string'||!/^[a-f0-9]{64}$/.test(row.digest))
+        throw Error('INVALID_GATEWAY_REQUEST_RECEIPTS');
+      const key=receiptKey(row.actor,row.requestId);
+      if(requestReceipts.has(key)||receiptIds.has(row.jobId))throw Error('INVALID_GATEWAY_REQUEST_RECEIPTS');
+      requestReceipts.set(key,row);receiptIds.add(row.jobId);
+    }
+    for(const job of this.jobs){
+      const key=receiptKey(job.actor,job.requestId);
+      const params=validateVirtualAction(job.capability,job.params);
+      const digest=actionDigest(job.deviceId,job.capability,params,job.reviewedVoice===true);
+      if(receipts===undefined&&!requestReceipts.has(key)){
+        requestReceipts.set(key,{actor:job.actor,requestId:job.requestId,jobId:job.id,digest});
+      }else{
+        const receipt=requestReceipts.get(key);
+        if(receipt?.jobId!==job.id||receipt.digest!==digest)throw Error('INVALID_GATEWAY_REQUEST_RECEIPTS');
+      }
+    }
+    this.#receipts=requestReceipts;
     if(this.jobs.some((j,i)=>snapshot.jobs[i].status!==j.status)){
       for(const j of this.jobs.filter((x,i)=>snapshot.jobs[i].status!==x.status))
        this.#record('job.stopped',j);
       await this.save();
     }
   }
-  save(){return this.store.save({schemaVersion:1,jobs:this.jobs,eventSeq:this.eventSeq,events:this.events});}
+  save(){return this.store.save({schemaVersion:1,jobs:this.jobs,eventSeq:this.eventSeq,events:this.events,
+    requestReceipts:[...this.#receipts.values()]});}
   #record(type,job){
     const entry={seq:++this.eventSeq,type,deviceId:job.deviceId,jobId:job.id,
       requestId:job.requestId,status:job.status,at:new Date(this.clock()).toISOString()};
@@ -90,24 +148,47 @@ export class DeviceGateway {
   }
   list(){return this.jobs.map(j=>({...j,params:{...j.params}}));}
   forDevice(id){return this.list().filter(j=>j.deviceId===id);}
-  pending(id){return this.forDevice(id).filter(j=>j.status==='queued'&&!this.unpublished.has(j.id)&&this.safetyAllows(j.safetyRevision??0)&&this.connectionAllows(id,j.connectionRevision??0)&&this.online(id));}
+  pending(id){return this.forDevice(id).filter(j=>j.status==='queued'&&!this.unpublished.has(j.id)&&this.safetyAllows(j.safetyRevision??0)&&this.connectionAllows(id,j.connectionRevision??0)&&this.#authorized(j)&&this.online(id));}
+  #authorized(job){
+    const device=this.registry.get(job.deviceId);
+    return !!device&&!device.revoked&&!this.#authorizationPending.has(job.deviceId)&&
+      device.authorizationRevision===(job.authorizationRevision??0)&&device.capabilities.includes(job.capability)&&
+      (!job.reviewedVoice||device.protocolVersion>=2);
+  }
   online(id){
     const d=this.registry.get(id);
+    if(!d||d.revoked||this.streamLost.has(id)||this.#authorizationPending.has(id))return false;
+    if(d.protocolVersion===4)return !!this.#activeLease(id);
     const seen=d?.lastSeenAt?Date.parse(d.lastSeenAt):0;
     const age=this.clock()-seen;
-    return !!d&&!d.revoked&&!this.streamLost.has(id)&&Number.isFinite(seen)&&age>=0&&age<=this.freshMs;
+    return Number.isFinite(seen)&&age>=0&&age<=this.freshMs;
   }
   async announce(deviceId,token,capabilities,protocolVersion){
-    if(![1,2,3].includes(protocolVersion))throw new Error('INVALID_PROTOCOL_VERSION');
+    if(![1,2,3,4].includes(protocolVersion))throw new Error('INVALID_PROTOCOL_VERSION');
+    if(!this.registry.authenticate(deviceId,token))throw Error('DEVICE_UNAUTHORIZED');
     const caps=validateCapabilities(capabilities);
-    await this.registry.announce(deviceId,token,caps,protocolVersion);
+    if(this.#authorizationPending.has(deviceId))throw Error('DEVICE_AUTHORIZATION_PENDING');
+    const upgrade=protocolVersion===4&&this.registry.get(deviceId)?.protocolVersion!==4;
+    this.#authorizationPending.add(deviceId);
+    try{
+      await this.registry.announce(deviceId,token,caps,protocolVersion);
+      if(upgrade){
+        const listeners=this.listeners.get(deviceId);
+        this.listeners.delete(deviceId);
+        this.streamEpochs.set(deviceId,this.connectionRevision(deviceId)+1);
+        for(const res of listeners??[])res.end();
+      }
+    }finally{this.#authorizationPending.delete(deviceId);}
     // Declared capabilities are not permissions: parent must explicitly approve them.
     return {ok:true,deviceId,protocolVersion,declaredCapabilities:caps,approvedCapabilities:this.registry.get(deviceId)?.capabilities??[]};
   }
   async approve(actor,deviceId,capabilities){
     if(actor!=='parent')throw new Error('PARENT_REQUIRED');
     const caps=validateCapabilities(capabilities);
-    await this.registry.approve(actor,deviceId,caps);
+    if(this.#authorizationPending.has(deviceId))throw Error('DEVICE_AUTHORIZATION_PENDING');
+    this.#authorizationPending.add(deviceId);
+    try{await this.registry.approve(actor,deviceId,caps);}
+    finally{this.#authorizationPending.delete(deviceId);}
     return {ok:true,deviceId,approvedCapabilities:caps};
   }
   reviewedNavigationTargets(){
@@ -125,27 +206,36 @@ export class DeviceGateway {
     if(actor!=='parent')throw new Error('PARENT_REQUIRED');
     if(!safeString(deviceId,80))throw new Error('INVALID_DEVICE_ID');
     const sanitized=validateVirtualAction(capability,params);
-    if(!safeString(requestId,100)||!/^[a-zA-Z0-9_-]{8,100}$/.test(requestId))throw new Error('INVALID_REQUEST_ID');
+    if(!safeString(requestId,100)||!requestPattern.test(requestId))throw new Error('INVALID_REQUEST_ID');
     const allowedAtRequest=this.safetyAllows(revision);
+    const authorizationRevision=this.authorizationRevision(deviceId);
+    const key=receiptKey(actor,requestId),digest=actionDigest(deviceId,capability,sanitized,reviewedVoice);
     return this.#exclusive(async()=>{
       if(!allowedAtRequest||!this.safetyAllows(revision))return {ok:false,message:'SIM_SAFETY_INTERLOCK_ACTIVE'};
       if(!this.connectionAllows(deviceId,connectionRevision))return {ok:false,message:'DEVICE_CONNECTION_CHANGED'};
-      const previous=this.jobs.find(j=>j.actor===actor&&j.requestId===requestId);
-      if(previous){
-        if(previous.deviceId!==deviceId||previous.capability!==capability||!!previous.reviewedVoice!==reviewedVoice||!sameJson(previous.params,sanitized))return {ok:false,message:'IDEMPOTENCY_CONFLICT'};
-        return {ok:true,message:'Existing gateway task',job:{...previous}};
+      const receipt=this.#receipts.get(key);
+      if(receipt){
+        if(receipt.digest!==digest)return {ok:false,message:'IDEMPOTENCY_CONFLICT'};
+        const previous=this.jobs.find(j=>j.id===receipt.jobId);
+        return previous?{ok:true,message:'Existing gateway task',job:{...previous}}:
+          {ok:false,message:'GATEWAY_REQUEST_ALREADY_RECORDED',jobId:receipt.jobId};
       }
       const device=this.registry.get(deviceId);
       if(!device||device.revoked)throw new Error('UNKNOWN_DEVICE');
       if(!device.capabilities.includes(capability))return {ok:false,message:'DEVICE_CAPABILITY_NOT_APPROVED'};
       if(reviewedVoice&&device.protocolVersion<2)return {ok:false,message:'REVIEWED_NAVIGATION_PROTOCOL_REQUIRED'};
       if(!this.online(deviceId))return {ok:false,message:'DEVICE_OFFLINE'};
+      if(device.authorizationRevision!==authorizationRevision)return {ok:false,message:'DEVICE_AUTHORIZATION_CHANGED'};
       if(capability==='sim.navigation.goto'&&this.jobs.some(j=>j.deviceId===deviceId&&j.capability===capability&&!terminal.has(j.status)))return {ok:false,message:'DEVICE_NAVIGATION_BUSY'};
       // 活动任务不能被有界历史淘汰，否则停止事件和结果关联会丢失。
       if(this.jobs.length>=200&&!this.jobs.some(j=>terminal.has(j.status)))return {ok:false,message:'GATEWAY_CAPACITY_REACHED'};
+      // 旧请求凭据不能随任务详情淘汰，账本满时拒绝新派发。
+      if(this.#receipts.size>=receiptLimit)return {ok:false,message:'GATEWAY_REQUEST_RECEIPTS_FULL'};
       const now=this.clock();
       const job={id:`job-${randomUUID()}`,actor,deviceId,capability,params:sanitized,requestId,safetyRevision:revision,connectionRevision,...(reviewedVoice?{reviewedVoice:true}:{}),status:'queued',createdMs:now,createdAt:new Date(now).toISOString(),updatedAt:new Date(now).toISOString(),reason:null};
+      job.authorizationRevision=authorizationRevision;
       this.jobs.unshift(job);if(this.jobs.length>200)this.jobs.splice(this.jobs.findLastIndex(j=>terminal.has(j.status)),1);
+      this.#receipts.set(key,{actor,requestId,jobId:job.id,digest});
       this.#record('job.queued',job);
       this.unpublished.add(job.id);
       try{await this.save();}catch(error){
@@ -163,9 +253,7 @@ export class DeviceGateway {
         this.#stopJobs([job],'Device connection changed');await this.save();
         return {ok:false,message:'DEVICE_CONNECTION_CHANGED'};
       }
-      const current=this.registry.get(deviceId);
-      if(!current||current.revoked||!current.capabilities.includes(capability)||!this.online(deviceId)||
-        (reviewedVoice&&current.protocolVersion<2)){
+      if(!this.#authorized(job)||!this.online(deviceId)){
         this.#stopJobs([job],'Device authorization or availability changed');await this.save();
         return {ok:false,message:'DEVICE_AUTHORIZATION_CHANGED'};
       }
@@ -187,16 +275,16 @@ export class DeviceGateway {
     await this.save();return count;
   });}
   stopDisconnected(deviceId){return this.#exclusive(async()=>{
-    const count=this.#stopJobs(this.jobs.filter(j=>j.deviceId===deviceId),'Device stream disconnected; no replay');
+    const count=this.#stopJobs(this.jobs.filter(j=>j.deviceId===deviceId&&
+      (j.connectionRevision??0)!==this.connectionRevision(deviceId)),'Device stream disconnected; no replay');
     if(count)await this.save();return count;
   });}
   async #assertFreshFeedback(job){
     // A stale heartbeat or expired task must not produce new success
     // evidence just because the scheduled housekeeping tick has not run.
     const unsafe=!this.safetyAllows(job.safetyRevision??0);
-    const device=this.registry.get(job.deviceId);
     const stale=!this.online(job.deviceId)||!this.connectionAllows(job.deviceId,job.connectionRevision??0)||
-      !device?.capabilities.includes(job.capability)||(job.reviewedVoice===true&&device.protocolVersion<2);
+      !this.#authorized(job);
     const timedOut=this.clock()-job.createdMs>this.timeoutMs;
     if(!unsafe&&!stale&&!timedOut)return true;
     job.status='stopped';
@@ -207,13 +295,14 @@ export class DeviceGateway {
     this.#notify(job.deviceId,{type:'job.stopped',job});
     return false;
   }
-  async result(deviceId,token,{jobId,status,reason}){
+  async result(deviceId,token,{jobId,status,reason,leaseId}){
     if(!this.registry.authenticate(deviceId,token))throw new Error('DEVICE_UNAUTHORIZED');
     if(!['running','succeeded','failed'].includes(status)||!safeString(jobId,80)||reason!==undefined&&(typeof reason!=='string'||reason.length>160))throw new Error('INVALID_GATEWAY_RESULT');
     return this.#exclusive(async()=>{
       const job=this.jobs.find(j=>j.id===jobId&&j.deviceId===deviceId);
       if(!job)throw new Error('UNKNOWN_GATEWAY_JOB');
       if(!this.registry.authenticate(deviceId,token))throw Error('DEVICE_UNAUTHORIZED');
+      if(!this.#leaseAllows(deviceId,leaseId))return {ok:false,message:'DEVICE_LEASE_REQUIRED'};
       if(!this.registry.get(deviceId)?.capabilities.includes(job.capability)){
         if(!terminal.has(job.status)){this.#stopJobs([job],'Device capability revoked');await this.save();}
         return {ok:false,message:'DEVICE_CAPABILITY_NOT_APPROVED'};
@@ -236,11 +325,15 @@ export class DeviceGateway {
         return {ok:false,message:'VIRTUAL_PRESENTATION_EVIDENCE_REQUIRED'};
       job.status=status;job.updatedAt=new Date(this.clock()).toISOString();if(status==='failed')job.reason=reason||'Device reported failure';
       this.#record('job.updated',job);
-      await this.save();this.#notify(deviceId,{type:'job.updated',job});
+      await this.save();
+      // running 回执是设备开始执行的门槛；落盘期间失效的租约不能放行。
+      if(status==='running'&&!await this.#assertFreshFeedback(job))
+        return {ok:false,message:'TASK_FEEDBACK_EXPIRED'};
+      this.#notify(deviceId,{type:'job.updated',job});
       return {ok:true,job:{...job}};
     });
   }
-  async presentation(deviceId,token,{jobId,sequence,phase,kind,observed}={}) {
+  async presentation(deviceId,token,{jobId,sequence,phase,kind,observed,leaseId}={}) {
     if(!this.registry.authenticate(deviceId,token))throw new Error('DEVICE_UNAUTHORIZED');
     if(typeof jobId!=='string'||!/^job-[0-9a-f-]{36}$/.test(jobId)
       ||!Number.isSafeInteger(sequence)||sequence!==1||phase!=='rendered'
@@ -250,6 +343,8 @@ export class DeviceGateway {
     return this.#exclusive(async()=>{
       const job=this.jobs.find(j=>j.id===jobId&&j.deviceId===deviceId);
       if(!job)throw new Error('UNKNOWN_GATEWAY_JOB');
+      if(!this.registry.authenticate(deviceId,token))throw Error('DEVICE_UNAUTHORIZED');
+      if(!this.#leaseAllows(deviceId,leaseId))return {ok:false,message:'DEVICE_LEASE_REQUIRED'};
       const device=this.registry.get(deviceId);
       if(device?.protocolVersion<3)throw new Error('PRESENTATION_PROTOCOL_V3_REQUIRED');
       if(!device?.capabilities.includes(kind)||job.capability!==kind)
@@ -275,13 +370,15 @@ export class DeviceGateway {
       return {ok:true,jobId,kind,phase:'rendered'};
     });
   }
-  async telemetry(deviceId,token,{jobId,sequence,phase,progress,pose,mapVersion}){
+  async telemetry(deviceId,token,{jobId,sequence,phase,progress,pose,mapVersion,leaseId}){
     if(!this.registry.authenticate(deviceId,token))throw new Error('DEVICE_UNAUTHORIZED');
     if(typeof jobId!=='string'||!/^job-[0-9a-f-]{36}$/.test(jobId)||!Number.isSafeInteger(sequence)||sequence<1||sequence>10000||!['planning','moving','arrived','blocked'].includes(phase)||!Number.isInteger(progress)||progress<0||progress>100||mapVersion!==SIM_MAP_VERSION||!pose||typeof pose!=='object'||Array.isArray(pose)||Object.keys(pose).sort().join(',')!=='heading,x,y'||![pose.x,pose.y,pose.heading].every(Number.isFinite)||pose.heading<-Math.PI-0.01||pose.heading>Math.PI+0.01||occupied(pose.x,pose.y))throw new Error('INVALID_NAVIGATION_FEEDBACK');
     if((phase==='arrived')!== (progress===100))throw new Error('INVALID_NAVIGATION_FEEDBACK');
     return this.#exclusive(async()=>{
       const job=this.jobs.find(j=>j.id===jobId&&j.deviceId===deviceId);
       if(!job)throw new Error('UNKNOWN_GATEWAY_JOB');
+      if(!this.registry.authenticate(deviceId,token))throw Error('DEVICE_UNAUTHORIZED');
+      if(!this.#leaseAllows(deviceId,leaseId))return {ok:false,message:'DEVICE_LEASE_REQUIRED'};
       if(job.capability!=='sim.navigation.goto'||job.status!=='running'||this.registry.get(deviceId)?.protocolVersion<2||!this.registry.get(deviceId)?.capabilities.includes(job.capability))return {ok:false,message:'NAVIGATION_FEEDBACK_NOT_ALLOWED'};
       if(!await this.#assertFreshFeedback(job))return {ok:false,message:'TASK_FEEDBACK_EXPIRED'};
       if(job.telemetry && sequence<=job.telemetry.sequence)return {ok:false,message:'NAVIGATION_FEEDBACK_OUT_OF_ORDER'};
@@ -311,6 +408,7 @@ export class DeviceGateway {
     });
   }
   async disconnect(deviceId){
+    this.#leases.delete(deviceId);
     return this.#exclusive(async()=>{
       const now=new Date(this.clock()).toISOString();
       const changed=this.jobs.filter(j=>j.deviceId===deviceId&&!terminal.has(j.status));
@@ -326,13 +424,17 @@ export class DeviceGateway {
   }
   async expire(){
     return this.#exclusive(async()=>{
+      for(const [id,lease] of this.#leases){
+        if(this.#activeLease(id)&&!this.registry.get(id)?.revoked)continue;
+        // 先令代际失效，再结束 SSE，避免重连领走正在失效的旧任务。
+        this.#detachStream(id,lease.response,this.listeners.get(id));
+        lease.response.end();
+      }
       const now=this.clock(),ts=new Date(now).toISOString();let changed=0;
       for(const job of this.jobs.filter(j=>!terminal.has(j.status))){
+        const unauthorized=!this.#authorized(job);
         if(!this.safetyAllows(job.safetyRevision??0)||now-job.createdMs>this.timeoutMs || !this.online(job.deviceId)||
-          !this.connectionAllows(job.deviceId,job.connectionRevision??0)||!this.registry.get(job.deviceId)?.capabilities.includes(job.capability)||
-          (job.reviewedVoice===true&&this.registry.get(job.deviceId)?.protocolVersion<2)){
-          const unauthorized=!this.registry.get(job.deviceId)?.capabilities.includes(job.capability)||
-            (job.reviewedVoice===true&&this.registry.get(job.deviceId)?.protocolVersion<2);
+          !this.connectionAllows(job.deviceId,job.connectionRevision??0)||unauthorized){
           job.status='stopped';job.reason=!this.safetyAllows(job.safetyRevision??0)?'Simulation safety interlock changed':
             unauthorized?'Device authorization or protocol changed':!this.online(job.deviceId)||!this.connectionAllows(job.deviceId,job.connectionRevision??0)?'Device disconnected or heartbeat stale':'Gateway task timed out';job.updatedAt=ts;changed++;
           this.#record('job.stopped',job);
@@ -344,21 +446,31 @@ export class DeviceGateway {
   }
   attach(deviceId,token,res){
     if(!this.registry.authenticate(deviceId,token))throw new Error('DEVICE_UNAUTHORIZED');
+    if(this.#authorizationPending.has(deviceId))throw Error('DEVICE_AUTHORIZATION_PENDING');
+    const leased=this.registry.get(deviceId)?.protocolVersion===4;
+    if(leased&&this.#leases.has(deviceId))throw Error('DEVICE_LEASE_ALREADY_ACTIVE');
     if(!this.listeners.has(deviceId))this.listeners.set(deviceId,new Set());
-    this.streamLost.delete(deviceId);
     const listeners=this.listeners.get(deviceId);
     if(listeners.size>=3)throw new Error('DEVICE_CONNECTION_LIMIT');
+    const lease=leased?{id:randomUUID(),response:res,expiresAt:this.leaseClock()+leaseMs}:null;
+    if(lease)this.#leases.set(deviceId,lease);
+    this.streamLost.delete(deviceId);
     listeners.add(res);
-    res.write(`event: ready\ndata: ${JSON.stringify({deviceId,pending:this.pending(deviceId)})}\n\n`);
+    const ready={deviceId,pending:this.pending(deviceId),...(lease?{leaseId:lease.id,leaseTtlMs:leaseMs}:{})};
+    try{res.write(`event: ready\ndata: ${JSON.stringify(ready)}\n\n`);}
+    catch(error){this.#detachStream(deviceId,res,listeners);throw error;}
     return ()=>{
-      listeners.delete(res);
-      if(listeners.size||this.listeners.get(deviceId)!==listeners)return;
-      this.listeners.delete(deviceId);
-      // 同步提升连接版本：即使重连早于异步停止落盘，也不能延续旧任务链。
-      this.streamEpochs.set(deviceId,this.connectionRevision(deviceId)+1);
-      this.streamLost.add(deviceId);
-      return this.stopDisconnected(deviceId);
+      if(this.#detachStream(deviceId,res,listeners))return this.stopDisconnected(deviceId);
     };
+  }
+  #detachStream(id,response,listeners){
+    if(!listeners?.delete(response)||listeners.size||this.listeners.get(id)!==listeners)return false;
+    this.listeners.delete(id);
+    this.#leases.delete(id);
+    // 同步提升连接版本：即使重连早于异步停止落盘，也不能延续旧任务链。
+    this.streamEpochs.set(id,this.connectionRevision(id)+1);
+    this.streamLost.add(id);
+    return true;
   }
   #notify(id,message){
     const frame=`event: gateway-event\ndata: ${JSON.stringify(message)}\n\n`;
