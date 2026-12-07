@@ -6,6 +6,7 @@
   "description": "Local-first AI home hub and simulated robot navigation with an experimental Nav2 Action bridge for Gazebo only",
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "software:mvp": "node scripts/software-mvp-checkpoint.mjs",
     "start": "node scripts/server.mjs",
     "alex:local": "node scripts/local-workspace.mjs",
     "release:preflight": "node scripts/release-preflight.mjs",
