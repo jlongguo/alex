@@ -167,6 +167,8 @@ npm start
 
 无需安装依赖（但本机已有 `tsc`）时也可以先 `npm run build && npm start`。
 
+家庭软件试用建议使用 [本地工作区：初始化、启动、备份与恢复](docs/AI_TERMINAL_R91_LOCAL_WORKSPACE.md)，默认离线且不会覆盖旧状态。
+
 ## 本地家庭身份认证（v0.3）
 
 ```bash
