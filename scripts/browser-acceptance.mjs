@@ -484,6 +484,27 @@ async function acceptance(){
    'FIRST_CHILD_RESTORED_AFTER_SWITCH');
   stages.push('switch-back-and-resume-ui');
 
+  for(const [mode,lessonId,opening] of [
+   ['english','english.a1.cafe','You are in a cafe'],
+   ['story','story.garden.lantern','小刺猬在花园里迷路了'],
+   ['quiz','science.light.shadows','哪一个会自己发光']
+  ]){
+   await input(cdp,'companion-mode',mode);
+   await eventually(cdp,`Array.from(document.getElementById('companion-lesson').options).some(x=>
+    x.value===${JSON.stringify(lessonId)}&&x.textContent.includes('离线'))`,'R90_LOCAL_COURSE');
+   await input(cdp,'companion-lesson',lessonId);
+   await click(cdp,'companion-new');
+   await eventually(cdp,`document.getElementById('companion-messages').textContent.includes(${JSON.stringify(opening)})&&
+    document.activeElement.id==='companion-text'`,'R90_COURSE_OPENING');
+  }
+  for(const [answer,next] of [['B','书本挡在台灯'],['A','灯在小球左边'],['B','理解遮挡和判断影子方向']]){
+   await input(cdp,'companion-text',answer);
+   await evaluate(cdp,`document.getElementById('companion-form').requestSubmit();true`);
+   await eventually(cdp,`document.getElementById('companion-messages').textContent.includes(${JSON.stringify(next)})&&
+    !document.getElementById('companion-send').disabled`,'R90_SHADOWS_TURN');
+  }
+  stages.push('local-skills-chooser-and-science-completion');
+
   const profiles=await (await fetch(server.base+'/api/profiles',{headers:{Cookie:parent}})).json();
   assert.equal(profiles.profiles.length,2);
   const firstProfile=profiles.profiles.find(profile=>profile.nickname==='R54模拟小朋友');

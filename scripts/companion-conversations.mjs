@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {JsonStateStore} from './state-store.mjs';
 import {COMPANION_MODES,opening,offlineReply} from './companion-dialogue.mjs';
-import {resolveCourse,exerciseReply} from './skill-curriculum.mjs';
+import {resolveCourse,exerciseReply,hasScriptedExercise} from './skill-curriculum.mjs';
 
 const copy = value => structuredClone(value);
 const roleOf = principal => {
@@ -180,7 +180,7 @@ export class CompanionConversations {
     const course=resolveCourse(mode,lessonId);
     return this.#enqueue(async()=>{
       this.authorizeMode(actor,mode);
-      const model=this.#modelFor(principal,mode);
+      const model=course?.localOnly?{available:false}:this.#modelFor(principal,mode);
       const next=new Map(this.#sessions);
       const mine=[...next.values()].filter(s=>ownedKey(s)===principal)
         .sort((a,b)=>a.updatedAt.localeCompare(b.updatedAt));
@@ -215,7 +215,8 @@ export class CompanionConversations {
       this.authorizeMode(actor,current.mode);
       // Parent may revoke cloud access while a session is open. Recheck on
       // every turn, including SSE before any model tokens can leave the host.
-      const model=this.#modelFor(principal,current.mode);
+      const course=resolveCourse(current.mode,current.lessonId);
+      const model=course?.localOnly?{available:false}:this.#modelFor(principal,current.mode);
       const input=text.trim();
       const user={role:'user',text:input,source:'user'};
       let reply,step=current.step,context=current.context,source='offline';
@@ -229,9 +230,8 @@ export class CompanionConversations {
           context:model.context,signal});
         source='model';
       }else{
-        const course=resolveCourse(current.mode,current.lessonId);
-        const response=course&&['english.a1.greetings','english.a1.daily','science.everyday.discovery'].includes(course.id)
-          ?exerciseReply(course.id,input,current.step)
+        const response=course&&hasScriptedExercise(course.id)
+          ?exerciseReply(course.id,input,current.step,current.context)
           :offlineReply(current.mode,input,current.step,current.context);
         reply=response.text;step=response.step;context=response.context;
         if(stream)await onDelta(reply);
@@ -243,7 +243,6 @@ export class CompanionConversations {
       const now=new Date().toISOString();
       // Learning evidence is deterministic-only. No LLM can self-assert a
       // completed lesson, and text-only practice isn't voice proficiency.
-      const course=resolveCourse(current.mode,current.lessonId);
       const milestoneTarget=course?.targetStep??0;
       const finished=source==='offline'&&milestoneTarget
         &&current.step<milestoneTarget&&step===milestoneTarget;
