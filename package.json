@@ -39,6 +39,7 @@
     "sim:verify-cancel-report": "python3 scripts/verify-ros-cancel-report.py",
     "sim:fault-contract": "npm run build && node scripts/nav2-fault-contract.mjs",
     "sim:verify-fault-contract": "node scripts/verify-nav2-fault-contract.mjs",
+    "voice:pilot-check": "node scripts/voice-pilot-preflight.mjs",
     "voice:accept": "node scripts/voice-runtime-acceptance.mjs",
     "voice:verify": "node scripts/verify-voice-runtime-report.mjs",
     "voice:workflow-evidence": "python3 scripts/voice-workflow-evidence.py",
