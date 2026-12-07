@@ -8,7 +8,7 @@ import {inspectWalRecoveryRisks} from './wal-recovery-risks.mjs';
 import {inspectSkillStateCompatibility} from './skill-state-compat.mjs';
 import {inspectSkillRecoveryEvidence} from './skill-recovery-evidence.mjs';
 
-const FILES=Object.freeze({
+export const DEFAULT_STATE_FILES=Object.freeze({
  STATE_FILE:'state.json',
  AUDIT_FILE:'audit.jsonl',
  MEMORY_FILE:'memory.json',
@@ -55,7 +55,7 @@ export async function inspectReleasePreflight({
  const directory=await validDir(root);
  checks.push(issue('STATE_DIRECTORY',directory?'pass':'manual-required',
   directory?'本地状态目录存在':'首次安装可尚无状态目录；启动前须检查写入权限'));
- const storage=Object.entries(FILES).map(([variable,name])=>({
+ const storage=Object.entries(DEFAULT_STATE_FILES).map(([variable,name])=>({
   variable,name,path:resolve(env[variable]||join(root,name))
  }));
  // R43 只收集源目录顶层命名受限的 JSON/JSONL 文件；自定义文件名同目录也可能漏备份。
