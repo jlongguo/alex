@@ -56,7 +56,7 @@ test('R4 live HTTP: parent assigns versioned course, child has isolated goals, c
     role:'child',secret:env.ALEX_CHILD_PIN})).cookie;
   const courses=await get(base,'/api/learning/catalog',legacy);
   assert.equal(courses.status,200);
-  assert.equal(courses.data.courses.length,5);
+  assert.equal(courses.data.courses.length,8);
   assert.ok(courses.data.courses.some(x=>x.id==='science.everyday.discovery'));
   const profileA=(await post(base,'/api/profiles',{
     nickname:'Reader',ageBand:'6-8',interests:[]},parent)).data.profile;
@@ -126,6 +126,19 @@ test('R4 live HTTP: parent assigns versioned course, child has isolated goals, c
   assert.equal(exported.data.learningPlans.length,1);
   assert.ok(exported.data.learningEvidence.every(x=>x.principal==='learner:'+profileA.id));
   assert.equal((await get(base,'/api/privacy/export',learnerB)).status,403);
+  // The new catalog entry uses the same real authenticated Skill route and progress ledger.
+  const shadows=await post(base,'/api/skills/invoke',
+   {id:'quiz.science',lessonId:'science.light.shadows'},learnerA);
+  assert.equal(shadows.status,200);
+  assert.match(shadows.data.session.messages[0].text,/台灯/);
+  assert.equal((await post(base,'/api/companion/turn',
+   {id:shadows.data.session.id,text:'A'},learnerA)).data.session.step,0);
+  for(const text of ['B','A','B']){
+   assert.equal((await post(base,'/api/companion/turn',
+    {id:shadows.data.session.id,text},learnerA)).status,200);
+  }
+  assert.equal((await get(base,'/api/companion/progress?scope=self',learnerA))
+   .data.progress.byCourse['science.light.shadows'],1);
   const jobs=await get(base,'/api/gateway/jobs',parent);
   assert.equal(jobs.data.jobs.length,0,'scripted quiz must never dispatch virtual-device jobs');
 

@@ -1557,7 +1557,7 @@ function fillLessonOptions(mode,selected){
  const choices=curriculum.filter(c=>c.mode===mode);
  for(const lesson of choices){
    const option=document.createElement('option');
-   option.value=lesson.id;option.textContent=lesson.title+' · '+lesson.version;
+   option.value=lesson.id;option.textContent=lesson.title+(lesson.localOnly?' · 离线':'')+' · '+lesson.version;
    picker.append(option);
  }
  if(choices.some(x=>x.id===previous))picker.value=previous;
