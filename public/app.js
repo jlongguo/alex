@@ -153,6 +153,7 @@ function applySession(session){
  $('learner-journey-resume').disabled=true;
  if(companionActor!==companionIdentity) {
   companionIdentityEpoch++;
+  clearFamilyOnboarding();
   cancelVoiceHandoff();
   reviewedUiEpoch++;reviewedAction=null;reviewedTaskId=null;reviewedTaskStatus=null;
   reviewedTranscriptPending=false;
@@ -189,7 +190,7 @@ function applySession(session){
  $('family-access-note').classList.toggle('hidden',parent);
  $('audit-access-note').classList.toggle('hidden',parent);
  $('audit-list').classList.toggle('hidden',!parent);
- if(parent){lastGatewayPoll=0;lastFamilyPoll=0;lastAuditPoll=0;}
+ if(parent){lastGatewayPoll=0;lastFamilyPoll=0;lastAuditPoll=0;void refreshFamilyOnboarding();}
 }
 async function initAuth(){
  try{
@@ -1131,27 +1132,96 @@ $('skill-packages-list').addEventListener('click',async event=>{
  }catch(error){notify(error.message,true);}
  finally{skillPackagesBusy=false;await refreshSkillPackages();}
 });
-// R44 家长首次使用流程：所有写入复用已有接口，并且云端授权一律保持关闭。
+// Parent-only first run. The report is server-derived; guided links do not write.
+const onboardingLabels={
+ 'parent-auth':'家长身份','create-profile':'孩子档案',
+ 'learner-credential':'独立登录','privacy-review':'隐私与语言偏好'
+};
+let onboardingRequest=0,onboardingCanCreate=false,onboardingReport=null;
+function clearFamilyOnboarding(){
+ onboardingRequest++;onboardingCanCreate=false;onboardingReport=null;
+ $('family-first-run-entry').classList.add('hidden');
+ $('onboarding-form').reset();
+ loadedPrivacyProfile=null;loadingPrivacyProfile=null;privacyLoadRequest++;
+ $('onboarding-form').classList.add('hidden');
+ $('onboarding-terminal-link').classList.add('hidden');
+ $('onboarding-result').textContent='';
+ $('onboarding-status').textContent='尚未检查家庭初始化。';
+ $('onboarding-steps').replaceChildren();
+ $('onboarding-resume').replaceChildren();
+}
+function renderOnboardingResume(){
+ const list=$('onboarding-resume');
+ const profiles=$('learner-profile').options;
+ const choices=onboardingReport?.learners??[];
+ const rows=[];
+ for(const learner of choices){
+  if(learner.hasCredential&&learner.privacyReviewed)continue;
+  const profile=[...profiles].find(item=>item.value===learner.profileId);
+  if(!profile)continue;
+  const button=document.createElement('button');
+  button.type='button';button.className='secondary-btn';
+  button.dataset.onboardingProfile=learner.profileId;
+  button.dataset.onboardingStep=learner.hasCredential?'privacy':'pin';
+  button.textContent=(learner.hasCredential?'核对隐私：':'设置独立 PIN：')+profile.textContent;
+  rows.push(button);
+ }
+ list.replaceChildren(...rows);
+}
 async function refreshFamilyOnboarding(){
  if(authorizedActor!=='parent')return;
+ const request=++onboardingRequest,identity=companionIdentityEpoch;
+ const current=()=>authorizedActor==='parent'&&identity===companionIdentityEpoch&&request===onboardingRequest;
  const status=$('onboarding-status'),list=$('onboarding-steps');
  try{
   const response=await fetch('/api/family/onboarding',{cache:'no-store'});
   if(!response.ok)throw Error('需家长授权读取初始化状态');
   const {report}=await response.json();
+  if(!current())return;
+  onboardingReport=report;
+  onboardingCanCreate=report.nextStep==='create-profile'&&report.learners.length===0;
+  $('onboarding-form').classList.toggle('hidden',!onboardingCanCreate);
+  $('family-first-run-entry').classList.toggle('hidden',report.complete);
+  $('onboarding-terminal-link').classList.toggle('hidden',!report.complete);
   status.textContent=report.complete?
    '家庭基础配置已齐全；真实语音及儿童操作仍需单独验收。':
-   '尚未完成首次设置；可按下方步骤操作或补齐已有档案。';
+   '下一步：'+(onboardingLabels[report.nextStep]??'核对配置')+'。如果已有档案，可直接补齐未完成的步骤。';
   list.innerHTML=report.steps.map(step=>
    '<div class="event-row"><span class="event-kind">'+(step.done?'已完成':'待设置')+
-   '</span><span class="event-message"><strong>'+esc(step.id)+
+   '</span><span class="event-message"><strong>'+esc(onboardingLabels[step.id]??step.id)+
    '</strong><small>'+esc(step.detail)+'</small></span></div>').join('');
- }catch(error){status.textContent=error.message;list.replaceChildren();}
+  renderOnboardingResume();
+ }catch(error){
+  if(!current())return;
+  onboardingCanCreate=false;onboardingReport=null;status.textContent=error.message;
+  $('onboarding-form').classList.add('hidden');
+  $('family-first-run-entry').classList.add('hidden');
+  $('onboarding-terminal-link').classList.add('hidden');
+  list.replaceChildren();renderOnboardingResume();
+ }
 }
+$('onboarding-resume').addEventListener('click',async event=>{
+ const button=event.target.closest('button[data-onboarding-profile]');
+ if(!button||authorizedActor!=='parent'||familyBusy)return;
+ const {onboardingProfile:id,onboardingStep:step}=button.dataset;
+ const learner=onboardingReport?.learners.find(x=>x.profileId===id);
+ if(!learner)return;
+ if(step==='pin'&&!learner.hasCredential){
+  const select=$('learner-profile');
+  if(![...select.options].some(item=>item.value===id))return;
+  select.value=id;$('learner-pin').focus();return;
+ }
+ if(step==='privacy'&&learner.hasCredential&&!learner.privacyReviewed){
+  const select=$('learner-privacy-profile');
+  if(![...select.options].some(item=>item.value===id))return;
+  select.value=id;select.focus();await loadSelectedLearnerPrivacy();
+ }
+});
 $('onboarding-refresh').addEventListener('click',()=>void refreshFamilyOnboarding());
 $('onboarding-form').addEventListener('submit',async event=>{
  event.preventDefault();
  if(familyBusy||authorizedActor!=='parent')return;
+ if(!onboardingCanCreate)return;
  const form=$('onboarding-form');
  if(!form.reportValidity())return;
  const pin=$('onboarding-pin').value;
@@ -1163,6 +1233,8 @@ $('onboarding-form').addEventListener('submit',async event=>{
   learningPace:$('onboarding-pace').value,topics:[]};
  if(!window.confirm('将创建新的儿童档案和独立登录 PIN。云端与语音权限保持全部关闭。确认继续？'))return;
  familyBusy=true;
+ const identity=companionIdentityEpoch;
+ const stillParent=()=>authorizedActor==='parent'&&identity===companionIdentityEpoch;
  let stage='创建档案',profileId=null,loginCode=null;
  const result=$('onboarding-result');
  result.textContent='正在创建家庭档案…';
@@ -1170,31 +1242,38 @@ $('onboarding-form').addEventListener('submit',async event=>{
   const created=await api('/api/profiles',{
    nickname:$('onboarding-name').value.trim(),ageBand:$('onboarding-age').value,interests:[]});
   profileId=created.profile.id;
+  if(!stillParent())return;
   stage='设置 PIN';
   const credential=await api('/api/learners/set-pin',{profileId,pin});
   loginCode=credential.learner.code;
+  if(!stillParent())return;
   stage='设置默认隐私';
   await api('/api/learner/privacy',{profileId,preferences});
+  if(!stillParent())return;
   form.reset();
   result.textContent='初始化成功。孩子登录代码：'+loginCode+
    '。请家长私下保存；PIN 不会再次显示。所有云端权限默认关闭。';
   notify('儿童档案、独立身份和默认隐私已建立');
  }catch(error){
+  if(!stillParent())return;
   result.textContent='初始化中断于「'+stage+'」：'+error.message+
    (profileId?'。已创建档案，不能重复盲目创建；请在下方使用现有档案补齐 PIN / 隐私。':'')+
    (loginCode?' 登录代码：'+loginCode+'（请私下保存）。':'');
   notify('首次设置未全部完成：'+error.message,true);
  }finally{
-  $('onboarding-pin').value='';
-  familyBusy=false;lastFamilyPoll=0;
-  await refreshFamily();
-  await refreshFamilyOnboarding();
+  familyBusy=false;
+  if(stillParent()){
+   $('onboarding-pin').value='';lastFamilyPoll=0;
+   await refreshFamily();
+   await refreshFamilyOnboarding();
+  }
  }
 });
 async function refreshFamily(){
  if(authorizedActor!=='parent')return;
  if(Date.now()-lastFamilyPoll<1500)return;lastFamilyPoll=Date.now();
  try{
+  const identity=companionIdentityEpoch;
   const [pr,mr,lr,cr,plansResponse]=await Promise.all([
     fetch('/api/profiles',{cache:'no-store'}),
     fetch('/api/memory',{cache:'no-store'}),
@@ -1206,9 +1285,10 @@ async function refreshFamily(){
     throw new Error('需要家长身份读取家庭资料');
   const profiles=(await pr.json()).profiles,memories=(await mr.json()).entries;
   const learners=(await lr.json()).learners;
-  void refreshFamilyOnboarding();
-  curriculum=(await cr.json()).courses;
+  const courses=(await cr.json()).courses;
   const plans=(await plansResponse.json()).overview;
+  if(authorizedActor!=='parent'||identity!==companionIdentityEpoch)return;
+  curriculum=courses;
   currentLearningPlans=plans;
   const profileSelect=$('learner-profile'),selectedProfile=profileSelect.value;
   profileSelect.replaceChildren();
@@ -1224,7 +1304,10 @@ async function refreshFamily(){
     option.value=profile.id;option.textContent=profile.nickname;privacySelect.append(option);
   }
   if(profiles.some(p=>p.id===priorPrivacy))privacySelect.value=priorPrivacy;
-  await loadSelectedLearnerPrivacy();
+  void refreshFamilyOnboarding();
+  if(privacySelect.value!==priorPrivacy||
+   (privacySelect.value!==loadedPrivacyProfile&&privacySelect.value!==loadingPrivacyProfile))
+   void loadSelectedLearnerPrivacy();
   const pSelect=$('learning-plan-profile'),priorProfile=pSelect.value;
   pSelect.replaceChildren();
   for(const profile of profiles){
@@ -1343,15 +1426,21 @@ $('learning-plan-list').addEventListener('click',async event=>{
  }catch(error){notify(error.message,true);}
  finally{familyBusy=false;}
 });
+let loadedPrivacyProfile=null,loadingPrivacyProfile=null,privacyLoadRequest=0;
 async function loadSelectedLearnerPrivacy(){
  if(authorizedActor!=='parent')return;
  const id=$('learner-privacy-profile').value;
+ const request=++privacyLoadRequest,identity=companionIdentityEpoch;
+ const current=()=>authorizedActor==='parent'&&identity===companionIdentityEpoch&&request===privacyLoadRequest&&$('learner-privacy-profile').value===id;
+ loadedPrivacyProfile=null;loadingPrivacyProfile=id||null;
  if(!id){$('learner-privacy-status').textContent='请先创建学习者档案。';return;}
+ $('learner-privacy-status').textContent='正在加载当前孩子的授权…';
  try{
   const response=await fetch('/api/learner/privacy?profileId='+encodeURIComponent(id),{cache:'no-store'});
   if(!response.ok)throw new Error('无法加载学习者隐私授权');
   const data=(await response.json()).preferences;
-  if($('learner-privacy-profile').value!==id)return;
+  if(!current())return;
+  loadedPrivacyProfile=id;
   $('learner-privacy-mic').checked=data.voiceInputAllowed;
   $('learner-privacy-speech').checked=data.voiceOutputAllowed;
   $('learner-privacy-cloud-asr').checked=!!data.cloudAudioInputAllowed;
@@ -1364,13 +1453,15 @@ async function loadSelectedLearnerPrivacy(){
     (data.cloudTextAllowed?'允许':'禁止')+'；语音输入：'+
     (data.voiceInputAllowed?'允许':'禁止')+'；朗读：'+
     (data.voiceOutputAllowed?'允许':'禁止')+'。';
- }catch(err){$('learner-privacy-status').textContent=err.message;}
+ }catch(err){if(current())$('learner-privacy-status').textContent=err.message;}
+ finally{if(request===privacyLoadRequest)loadingPrivacyProfile=null;}
 }
 $('learner-privacy-profile').addEventListener('change',()=>void loadSelectedLearnerPrivacy());
 $('learner-privacy-form').addEventListener('submit',async event=>{
  event.preventDefault();
  if(authorizedActor!=='parent'||familyBusy)return;
  const profileId=$('learner-privacy-profile').value;
+ if(!profileId||profileId!==loadedPrivacyProfile){notify('请先等该孩子的当前授权加载完成。',true);return;}
  const cloudTextAllowed=$('learner-privacy-cloud').checked;
  if(cloudTextAllowed&&!window.confirm('启用云端文字模型会将该孩子输入的文字和近期聊天发送给家长配置的第三方模型服务商。确认授权？'))return;
  const cloudAudioInputAllowed=$('learner-privacy-cloud-asr').checked;

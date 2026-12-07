@@ -398,7 +398,9 @@ async function acceptance(){
   stages.push('synthetic-browser-transcript-to-virtual-device-receipt');
   await voiceHandoffJourney(cdp);
   stages.push('two-browser-voice-handoffs-with-cancellation');
+  await eventually(cdp,`!document.getElementById('family-first-run-entry').classList.contains('hidden')`,'R89_FIRST_RUN_LINK');
   await evaluate(cdp,`window.confirm=()=>true;location.hash='#family';true`);
+  await eventually(cdp,`!document.getElementById('onboarding-form').classList.contains('hidden')`,'R89_CREATE_FIRST_PROFILE');
   await input(cdp,'onboarding-name','R54模拟小朋友');
   await input(cdp,'onboarding-age','6-8');
   await input(cdp,'onboarding-pin','647219');
@@ -413,13 +415,42 @@ async function acceptance(){
   const second=await parentAction(server.base,parent,'/api/profiles',{
    nickname:'R54第二孩子',ageBand:'9-12',interests:[]
   });
-  const secondCredentials=await parentAction(server.base,parent,'/api/learners/set-pin',{
-   profileId:second.profile.id,pin:'647220'
-  });
-  const secondCode=secondCredentials.learner.code;
-  stages.push('family-onboarding-ui');
+  const partialId=second.profile.id;
+  await click(cdp,'onboarding-refresh');
+  const resume=(step)=>evaluate(cdp,`(()=>{
+    const btn=Array.from(document.querySelectorAll('#onboarding-resume button')).find(
+      x=>x.dataset.onboardingProfile===${JSON.stringify(partialId)}&&x.dataset.onboardingStep===${JSON.stringify(step)});
+    if(!btn)return false;
+    btn.click();
+    return true;
+  })()`);
+  const waitResume=async step=>{
+   await eventually(cdp,`Array.from(document.querySelectorAll('#onboarding-resume button')).some(
+    x=>x.dataset.onboardingProfile===${JSON.stringify(partialId)}&&x.dataset.onboardingStep===${JSON.stringify(step)})`,'R89_RESUME_'+step);
+   assert.equal(await resume(step),true);
+  };
+  await waitResume('pin');
+  assert.equal(await evaluate(cdp,"document.activeElement.id"),'learner-pin');
+  assert.equal(await evaluate(cdp,"document.getElementById('learner-profile').value"),partialId);
+  assert.equal(await evaluate(cdp,"document.getElementById('onboarding-form').classList.contains('hidden')"),true);
+  await input(cdp,'learner-pin','647220');
+  await evaluate(cdp,`document.getElementById('learner-pin-form').requestSubmit();true`);
+  await waitResume('privacy');
+  assert.equal(await evaluate(cdp,"document.getElementById('learner-privacy-profile').value"),partialId);
+  await eventually(cdp,`document.getElementById('learner-privacy-status').textContent.includes('当前孩子授权已加载')`,'R89_PRIVACY_READY');
+  assert.equal(await evaluate(cdp,`document.querySelectorAll('#learner-privacy-form input:checked').length`),0);
+  await evaluate(cdp,`document.getElementById('learner-privacy-form').requestSubmit();true`);
+  await eventually(cdp,`!Array.from(document.querySelectorAll('#onboarding-resume button')).some(
+    x=>x.dataset.onboardingProfile===${JSON.stringify(partialId)})`,'R89_PARTIAL_PROFILE_COMPLETED');
+  const recovery=await fetch(server.base+'/api/learners/access',{headers:{Cookie:parent}});
+  assert.equal(recovery.status,200);
+  const secondCode=(await recovery.json()).learners.find(row=>row.profileId===partialId)?.code;
+  assert.match(secondCode,/^[a-f0-9]{12}$/);
+  stages.push('family-onboarding-ui','family-onboarding-resumes-existing-profile');
   await click(cdp,'logout');
   await browserLogin(cdp,'learner','647219',learnerCode);
+  assert.equal(await evaluate(cdp,`document.getElementById('onboarding-result').textContent`),'');
+  assert.equal(await evaluate(cdp,`document.getElementById('family-first-run-entry').classList.contains('hidden')`),true);
   stages.push('learner-browser-login');
   await evaluate(cdp,`location.hash='#overview';true`);
   await eventually(cdp,`!document.getElementById('companion-new').disabled`,'COMPANION_READY');
