@@ -153,6 +153,7 @@ function applySession(session){
  $('learner-journey-resume').disabled=true;
  if(companionActor!==companionIdentity) {
   companionIdentityEpoch++;
+  cancelVoiceHandoff();
   reviewedUiEpoch++;reviewedAction=null;reviewedTaskId=null;reviewedTaskStatus=null;
   reviewedTranscriptPending=false;
   lastReviewedTargetsPoll=0;$('reviewed-robot-target').innerHTML='<option value="">本地模拟机器人</option>';
@@ -1477,6 +1478,51 @@ $('companion-mode').addEventListener('change',()=>{
 // Alex text-first virtual terminal. No model or browser audio event may invoke
 // device controls. Provisional tokens only become history on committed SSE.
 let companionAbort=null;
+let voiceHandoffEpoch=0,voiceHandoffPending=false;
+function cancelVoiceHandoff(){
+ voiceHandoffEpoch++;voiceHandoffPending=false;
+ updateVoiceHandoffButtons();
+}
+function updateVoiceHandoffButtons(){
+ const local=voiceBridge.snapshot().state;
+ const phase=streamingSpeechBridge.snapshot().phase;
+ $('companion-barge-in').disabled=!authorizedActor||voiceHandoffPending||
+  !(local==='speaking'||['requesting','buffering','playing'].includes(phase));
+ $('companion-stop-browser-voice').disabled=!voiceHandoffPending&&local!=='listening';
+}
+async function startVoiceHandoff(){
+ if(!authorizedActor||document.hidden||voiceHandoffPending)return;
+ const epoch=++voiceHandoffEpoch,identity=companionIdentityEpoch,draft=reviewedDraftRevision;
+ const isCurrent=()=>epoch===voiceHandoffEpoch&&identity===companionIdentityEpoch&&
+  draft===reviewedDraftRevision&&!!authorizedActor&&!document.hidden;
+ voiceHandoffPending=true;
+ try{
+  // Stop old generation and playback synchronously, even if a policy lookup stalls.
+  companionAbort?.abort();
+  voiceBridge.interrupt('user-barge-in');
+  streamingSpeechBridge.interrupt('user-barge-in');
+  cloudAudioBridge.interrupt('barge-in');
+  streamingAudioBridge.interrupt('barge-in');
+  realtimePcmBridge.interrupt('barge-in');
+  voiceDuplexGuard.playbackStopped({bargeIn:true});
+  updateVoiceHandoffButtons();
+  await refreshCompanionPrivacy(true);
+  if(!isCurrent())return;
+  if(!companionPrivacy.voiceInputAllowed){
+   companionNotice('未获得浏览器语音识别授权，已中止播放。',true);return;
+  }
+  await waitForVoiceCaptureWindow({bargeIn:true});
+  if(!isCurrent()||!companionPrivacy.voiceInputAllowed)return;
+  voiceBridge.startListening({lang:$('companion-mode').value==='english'?'en-US':'zh-CN'});
+  companionNotice('已停止朗读并开启语音识别。请核对后手动发送。');
+ }catch(error){
+  if(isCurrent())companionNotice('无法接续语音：'+error.message,true);
+ }finally{
+  if(epoch===voiceHandoffEpoch){
+   voiceHandoffPending=false;updateVoiceHandoffButtons();
+  }
+ }
+}
 const voiceDuplexGuard=new globalThis.AlexVoiceDuplexGuard();
 async function waitForVoiceCaptureWindow({bargeIn=false}={}){
  try{return await voiceDuplexGuard.beforeCapture({bargeIn});}
@@ -1499,7 +1545,7 @@ const streamingSpeechBridge=new globalThis.AlexStreamingSpeechBridge({
     companionState(mapped);
   $('companion-playback-status').textContent=(message??'音频播放状态')+
     ' · 播放事件估计 '+playedMsClaimed+' ms · 缓冲空档 '+underruns;
-  $('companion-barge-in').disabled=!['buffering','playing'].includes(phase);
+  updateVoiceHandoffButtons();
   $('companion-stream-speak').textContent=
     ['buffering','playing'].includes(phase)
     ?'停止流式朗读':'流式朗读最后回复（实验）';
@@ -1515,7 +1561,7 @@ async function refreshSpeechStreamCapabilities(){
   speechStreamCapabilities={outputAllowed:false,provider:'disabled'};
   $('companion-stream-speak').disabled=true;
   $('companion-send-voice-turn').disabled=true;
-  $('companion-barge-in').disabled=true;return;
+  updateVoiceHandoffButtons();return;
  }
  try{
   const response=await fetch('/api/audio/playback/capabilities',{cache:'no-store'});
@@ -1550,7 +1596,7 @@ async function refreshSpeechStreamCapabilities(){
   speechStreamCapabilities={outputAllowed:false,provider:'disabled'};
   $('companion-stream-speak').disabled=true;
   $('companion-send-voice-turn').disabled=true;
-  $('companion-barge-in').disabled=true;
+  updateVoiceHandoffButtons();
  }
 }
 const realtimePcmBridge=new globalThis.AlexRealtimePcmBridge({
@@ -1722,6 +1768,7 @@ const voiceBridge=new globalThis.AlexVoiceBridge({
    }
   }catch(error){companionNotice('语音双工状态冲突：'+error.message,true);}
   companionState(next);
+  updateVoiceHandoffButtons();
  },
  onTranscript:({text,isFinal})=>{
   setCompanionTranscript(text,isFinal);
@@ -2226,6 +2273,7 @@ $('companion-send-voice-turn').addEventListener('click',()=>{
    ||!speechStreamCapabilities.outputAllowed)return;
  const text=$('companion-text').value.trim();
  if(!text)return;
+ cancelVoiceHandoff();
  companionBusy=true;
  $('companion-send').disabled=true;
  $('companion-send-voice-turn').disabled=true;
@@ -2265,6 +2313,7 @@ $('companion-form').addEventListener('submit',async e=>{
  if(!authorizedActor||companionBusy)return;
  const text=$('companion-text').value.trim();
  if(!text)return;
+ cancelVoiceHandoff();
  companionBusy=true;$('companion-send').disabled=true;
  $('companion-cancel').disabled=false;
  voiceBridge.interrupt('chat-submit');cloudAudioBridge.interrupt('chat-submit');
@@ -2299,7 +2348,9 @@ $('companion-form').addEventListener('submit',async e=>{
     :result.milestone
       ?'已完成这组离线文字练习，记录为一项学习成果（非发音或语言能力评分）。'
       :'离线互动已完成；未调用云端模型。');
-  companionState('idle');speakCompanion(result.assistant.text,result.session.mode);
+  if(!controller.signal.aborted){
+   companionState('idle');speakCompanion(result.assistant.text,result.session.mode);
+  }
  }catch(err){
   if(companionSessionId){
    try{await restoreCompanion(companionSessionId);}
@@ -2315,6 +2366,8 @@ $('companion-form').addEventListener('submit',async e=>{
  }
 });
 $('companion-cancel').addEventListener('click',()=>{
+ cancelVoiceHandoff();
+ voiceBridge.stopListening();
  companionAbort?.abort();
  streamingSpeechBridge.interrupt('voice-turn-cancel');
  companionNotice('已请求取消本轮生成或语音。');
@@ -2445,26 +2498,15 @@ $('companion-stream-speak').addEventListener('click',async()=>{
   language:$('companion-mode').value==='english'?'en':'zh'
  });}catch(error){companionNotice(error.message,true);}
 });
-$('companion-barge-in').addEventListener('click',async()=>{
- if(!authorizedActor)return;
- // Explicit user action, not always-on wake-word listening.
- streamingSpeechBridge.interrupt('user-barge-in');
- voiceDuplexGuard.playbackStopped({bargeIn:true});
- await refreshCompanionPrivacy(true);
- if(!companionPrivacy.voiceInputAllowed){
-  companionNotice('未获得浏览器语音识别授权，已中止播放。',true);return;
- }
- if(!voiceBridge.snapshot().recognitionSupported){
-  companionNotice('浏览器不支持语音识别，可选择手动输入。',true);return;
- }
- cloudAudioBridge.interrupt('barge-in');
- streamingAudioBridge.interrupt('barge-in');
- realtimePcmBridge.interrupt('barge-in');
- await waitForVoiceCaptureWindow({bargeIn:true});
- voiceBridge.startListening({lang:$('companion-mode').value==='english'?'en-US':'zh-CN'});
- companionNotice('已停止朗读并开启浏览器语音识别。文字仍需手动确认。');
+$('companion-barge-in').addEventListener('click',()=>void startVoiceHandoff());
+$('companion-stop-browser-voice').addEventListener('click',()=>{
+ cancelVoiceHandoff();
+ voiceBridge.stopListening();
+ companionNotice('语音输入已停止。');
 });
 $('companion-audio-cancel').addEventListener('click',async()=>{
+ cancelVoiceHandoff();
+ voiceBridge.stopListening();
  cloudAudioBridge.interrupt('user-cancel');
  streamingAudioBridge.interrupt('user-cancel');
  realtimePcmBridge.interrupt('user-cancel');
@@ -2474,7 +2516,11 @@ $('companion-audio-cancel').addEventListener('click',async()=>{
 $('companion-microphone').disabled=true;
 $('companion-read-aloud').disabled=true;
 $('companion-microphone').addEventListener('click',async()=>{
- if(!authorizedActor||companionBusy)return;
+ if(!authorizedActor||voiceHandoffPending)return;
+ if(voiceBridge.snapshot().state==='speaking'||['requesting','buffering','playing'].includes(streamingSpeechBridge.snapshot().phase)){
+  await startVoiceHandoff();return;
+ }
+ if(companionBusy)return;
  await refreshCompanionPrivacy(true);
  if(!companionPrivacy.voiceInputAllowed){
   companionNotice('家长未授予此学习者麦克风权限。',true);return;
@@ -2493,6 +2539,7 @@ $('companion-microphone').addEventListener('click',async()=>{
  }catch(err){companionNotice(err.message,true);}
 });
 window.addEventListener('pagehide',()=>{
+ cancelVoiceHandoff();
  terminalRuntime.interrupt('pagehide');
  companionAbort?.abort();
  voiceBridge.interrupt('pagehide');
@@ -2503,6 +2550,7 @@ window.addEventListener('pagehide',()=>{
 });
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
+  cancelVoiceHandoff();
   voiceBridge.interrupt('page-hidden');cloudAudioBridge.interrupt('page-hidden');
   streamingAudioBridge.interrupt('page-hidden');
   realtimePcmBridge.interrupt('page-hidden');

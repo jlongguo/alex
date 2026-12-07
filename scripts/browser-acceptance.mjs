@@ -295,6 +295,58 @@ async function reviewedVoiceJourney(cdp,base,parent,deviceId){
  assert.equal(confirmed[0].status,'succeeded');
  assert.equal(confirmed[0].telemetry?.phase,'arrived');
 }
+async function voiceHandoffJourney(cdp){
+ await eventually(cdp,`!document.getElementById('companion-read-aloud').disabled`,'R88_BROWSER_TTS_READY');
+ await evaluate(cdp,`document.getElementById('companion-read-aloud').checked=true`);
+ const send=async text=>{
+  await input(cdp,'companion-text',text);
+  await click(cdp,'companion-send');
+  await eventually(cdp,`window.alexFixtureSpeaking&&!document.getElementById('companion-barge-in').disabled`,'R88_SPEAKING');
+ };
+ const messageCount=()=>evaluate(cdp,`document.getElementById('companion-messages').children.length`);
+ await send('先试一下取消');
+ const beforeCancel=await evaluate(cdp,'window.alexFixtureSpeechStarts');
+ await evaluate(cdp,`(()=>{
+  const original=window.fetch;
+  window.fetch=(url,...options)=>{
+   if(url!=='/api/learner/privacy')return original(url,...options);
+   window.fetch=original;
+   return new Promise(resolve=>{
+    window.releaseR88Privacy=()=>resolve(original(url,...options));
+   });
+  };
+  document.getElementById('companion-barge-in').click();
+  document.getElementById('companion-stop-browser-voice').click();
+  window.releaseR88Privacy();
+  return true;
+ })()`);
+ await eventually(cdp,`!window.alexFixtureSpeaking&&document.getElementById('companion-stop-browser-voice').disabled`,'R88_PENDING_HANDOFF_CANCELLED');
+ await send('你好，Alex');
+ assert.equal(await evaluate(cdp,'window.alexFixtureSpeechStarts'),beforeCancel,'取消等待中的交接不得再打开语音识别');
+ const firstCount=await messageCount();
+ const startCount=await evaluate(cdp,'window.alexFixtureSpeechStarts');
+ await click(cdp,'companion-barge-in');
+ await eventually(cdp,`!window.alexFixtureSpeaking&&window.alexFixtureSpeechStarts===${startCount+1}&&
+  document.getElementById('companion-runtime').dataset.state==='listening'`,'R88_BARGE_IN');
+ await evaluate(cdp,`window.r88PreviousRecognition=window.testSpeechRecognition;true`);
+ await click(cdp,'companion-stop-browser-voice');
+ await evaluate(cdp,`window.r88PreviousRecognition.onresult({results:[Object.assign(
+  [{transcript:'迟到文字'}],{isFinal:true})]});true`);
+ assert.equal(await evaluate(cdp,`document.getElementById('companion-text').value`),'');
+ assert.equal(await messageCount(),firstCount,'取消和迟到事件不能新增会话记录');
+
+ await send('我们继续聊');
+ const secondCount=await messageCount();
+ await click(cdp,'companion-microphone');
+ await eventually(cdp,`!window.alexFixtureSpeaking&&window.testSpeechRecognition!==window.r88PreviousRecognition&&
+  document.getElementById('companion-runtime').dataset.state==='listening'`,'R88_SECOND_HANDOFF');
+ await evaluate(cdp,`window.testSpeechRecognition.onresult({results:[Object.assign(
+  [{transcript:'新的语音文字'}],{isFinal:true})]});window.testSpeechRecognition.onend();true`);
+ assert.equal(await evaluate(cdp,`document.getElementById('companion-text').value`),'新的语音文字');
+ assert.equal(await messageCount(),secondCount,'识别完成仍只填写草稿');
+ await evaluate(cdp,`document.getElementById('companion-read-aloud').checked=false;true`);
+}
+
 async function acceptance(){
  const root=await mkdtemp(join(tmpdir(),'alex-r54-browser-'));
  let server=null,chrome=null,cdp=null,virtualDevice=null,primaryError=null;
@@ -306,9 +358,19 @@ async function acceptance(){
   cdp=await connectCdp(chrome.target);
   await cdp.send('Page.enable');
   await cdp.send('Runtime.enable');
-  // 只替换浏览器 ASR 事件来源，后续 UI、HTTP、租约与设备进程走真实入口。
-  await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:
-   'window.SpeechRecognition=class { start(){window.testSpeechRecognition=this;} abort(){} stop(){this.onend?.();} };'});
+  // Synthetic browser audio callbacks; UI, web server, leases and device are real.
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:`
+   window.alexFixtureSpeechStarts=0;
+   window.alexFixtureSpeaking=false;
+   window.SpeechRecognition=class {
+    start(){window.testSpeechRecognition=this;window.alexFixtureSpeechStarts++;}
+    abort(){} stop(){this.onend?.();}
+   };
+   Object.defineProperty(window,'speechSynthesis',{value:{
+    speak(){window.alexFixtureSpeaking=true;},cancel(){window.alexFixtureSpeaking=false;}
+   }});
+   window.SpeechSynthesisUtterance=class {constructor(text){this.text=text;}};
+  `});
   await cdp.send('Page.navigate',{url:server.base});
   await browserLogin(cdp,'parent',server.env.ALEX_PARENT_PASSWORD);
   stages.push('parent-browser-login');
@@ -334,6 +396,8 @@ async function acceptance(){
   await parentAction(server.base,parent,'/api/devices/capabilities/approve',{deviceId:device.deviceId,capabilities:['sim.navigation.goto']});
   await reviewedVoiceJourney(cdp,server.base,parent,device.deviceId);
   stages.push('synthetic-browser-transcript-to-virtual-device-receipt');
+  await voiceHandoffJourney(cdp);
+  stages.push('two-browser-voice-handoffs-with-cancellation');
   await evaluate(cdp,`window.confirm=()=>true;location.hash='#family';true`);
   await input(cdp,'onboarding-name','R54模拟小朋友');
   await input(cdp,'onboarding-age','6-8');
@@ -403,7 +467,7 @@ async function acceptance(){
   stages.push('pin-revocation-browser-clears-ui');
   return {status:'passed',stages,browser:'chromium-cdp',
    testsBrowserRendered:true,cloudAudioTested:false,rosRuntimeTested:false,
-   syntheticSpeechRecognition:true,virtualDeviceActionsTested:true,realFamilyDataUsed:false};
+   syntheticSpeechRecognition:true,syntheticSpeechSynthesis:true,virtualDeviceActionsTested:true,realFamilyDataUsed:false};
  }catch(error){
   primaryError=error;
   throw error;
