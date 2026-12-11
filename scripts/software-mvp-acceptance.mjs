@@ -93,7 +93,7 @@ export async function acceptSoftwareMvp({commit, archive, digest, cwd = process.
     await stage('build', 'corepack', ['pnpm','run','build'], extracted, 90000, {...env, COREPACK_ENABLE_NETWORK: '0'});
     const result = await stage('isolated-workspace', process.execPath,
       ['--test','--test-reporter=tap','tests/r91-local-workspace.test.mjs'], extracted, 65000);
-    if (!/^# tests 2$/m.test(result.stdout) || !/^# pass 2$/m.test(result.stdout) ||
+    if (!/^# tests 3$/m.test(result.stdout) || !/^# pass 3$/m.test(result.stdout) ||
         !/^# fail 0$/m.test(result.stdout) || !/^# skipped 0$/m.test(result.stdout) ||
         !/^# todo 0$/m.test(result.stdout)) throw Error('ACCEPTANCE_INCOMPLETE_WORKSPACE_EVIDENCE');
     return {
@@ -101,8 +101,9 @@ export async function acceptSoftwareMvp({commit, archive, digest, cwd = process.
       scope: 'isolated-offline-software-review-only',
       commit, archiveSha256: digest, archiveBytes: canonical.length,
       checks: ['archive-identity', 'locked-install', 'build', 'isolated-family-login-and-restore',
-        'corrupt-restore-and-path-rejection'],
-      localWorkspaceTestsPassed: 2,
+        'corrupt-restore-and-path-rejection', 'offline-courses-progress-and-story-recovery',
+        'restored-sibling-isolation'],
+      localWorkspaceTestsPassed: 3,
       runtimeEvidence: 'not-tested',
       releaseApproved: false, deploymentPerformed: false, physicalSafetyCertified: false,
     };
