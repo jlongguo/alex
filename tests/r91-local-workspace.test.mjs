@@ -113,3 +113,94 @@ test('R91 CLI refuses invalid port, broad directories, and unsafe or corrupted r
   await absent(target);
  }finally{await rm(temp,{recursive:true,force:true});}
 });
+
+test('R95 packaged local CLI keeps completed offline lessons and an unfinished story isolated after restore',
+ {timeout:30000},async()=>{
+ const temp=await mkdtemp(join(tmpdir(),'alex-r95-'));
+ const root=join(temp,'live'),restored=join(temp,'recovered');
+ const persistence={ALEX_CONVERSATION_PERSIST:'1'};
+ let live,clone;
+ const progress=(base,cookie)=>fetch(base+'/api/companion/progress?scope=self',{headers:{Cookie:cookie}});
+ const turn=(base,cookie,id,text)=>post(base,'/api/companion/turn',{id,text},cookie);
+ const login=(base,code,pin)=>post(base,'/api/auth/login',{role:'learner',code,secret:pin});
+ try{
+  await json('init',root);
+  live=await boot(root,persistence);
+  const parent=await post(live.base,'/api/auth/login',{role:'parent',secret:password});
+  assert.equal(parent.status,200);
+  async function makeLearner(nickname,pin){
+   const profile=await post(live.base,'/api/profiles',{nickname,ageBand:'6-8',interests:[]},parent.cookie);
+   assert.equal(profile.status,200);
+   const credential=await post(live.base,'/api/learners/set-pin',{profileId:profile.data.profile.id,pin},parent.cookie);
+   assert.equal(credential.status,200);
+   const code=credential.data.learner.code;
+   const session=await login(live.base,code,pin);
+   assert.equal(session.status,200);
+   return {code,pin,cookie:session.cookie};
+  }
+  const child=await makeLearner('Course fixture A','420522');
+  const sibling=await makeLearner('Course fixture B','420533');
+  const catalog=[
+   ['learning.english','english.a1.cafe',['I’d like some tea, please.','For here, please.','How much is it?']],
+   ['quiz.science','science.light.shadows',['B','A','B']],
+   ['story.interactive','story.garden.lantern',['B','A','B']],
+  ];
+  let story;
+  for(const [skill,lessonId,answers] of catalog){
+   const open=await post(live.base,'/api/skills/invoke',{id:skill,lessonId},child.cookie);
+   assert.equal(open.status,200);
+   const id=open.data.session.id;
+   const rejected=await turn(live.base,child.cookie,id,'无效');
+   assert.equal(rejected.status,200);
+   assert.equal(rejected.data.session.step,0);
+   assert.equal(rejected.data.learningEvidence,null);
+   const unfinished=skill==='story.interactive';
+   if(unfinished)story=id;
+   const count=unfinished?1:answers.length;
+   for(let i=0;i<count;i++){
+    const result=await turn(live.base,child.cookie,id,answers[i]);
+    assert.equal(result.status,200);
+    assert.equal(result.data.source,'offline');
+    assert.equal(result.data.session.step,i+1);
+    assert.equal(result.data.learningEvidence?.lessonId,i===2?lessonId:undefined);
+   }
+  }
+  assert.ok(story);
+  await stop(live);live=null;
+  await json('backup',root,'course-review');
+  assert.equal((await json('verify',root,'course-review')).status,'verified');
+  await json('restore',root,'course-review',restored);
+  clone=await boot(restored,persistence);
+  const a=await login(clone.base,child.code,child.pin);
+  const b=await login(clone.base,sibling.code,sibling.pin);
+  assert.equal(a.status,200);
+  assert.equal(b.status,200);
+  const before=await progress(clone.base,a.cookie);
+  assert.equal(before.status,200);
+  assert.deepEqual((await before.json()).progress.byCourse,{'english.a1.cafe':1,'science.light.shadows':1});
+  const readDenied=await fetch(clone.base+'/api/companion/session?id='+encodeURIComponent(story),
+   {headers:{Cookie:b.cookie}});
+  assert.equal(readDenied.status,400);
+  const denied=await turn(clone.base,b.cookie,story,'A');
+  assert.equal(denied.status,400);
+  const resumed=await turn(clone.base,a.cookie,story,'A');
+  assert.equal(resumed.status,200);
+  assert.equal(resumed.data.session.step,2);
+  assert.match(resumed.data.assistant.text,/大树/);
+  const ending=await turn(clone.base,a.cookie,story,'B');
+  assert.equal(ending.status,200);
+  assert.equal(ending.data.source,'offline');
+  assert.equal(ending.data.learningEvidence.lessonId,'story.garden.lantern');
+  const after=await progress(clone.base,a.cookie);
+  assert.equal(after.status,200);
+  assert.deepEqual((await after.json()).progress.byCourse,{
+   'english.a1.cafe':1,'science.light.shadows':1,'story.garden.lantern':1,
+  });
+  const isolated=await progress(clone.base,b.cookie);
+  assert.equal(isolated.status,200);
+  assert.deepEqual((await isolated.json()).progress.byCourse,{});
+ }finally{
+  await stop(live);await stop(clone);
+  await rm(temp,{recursive:true,force:true});
+ }
+});
