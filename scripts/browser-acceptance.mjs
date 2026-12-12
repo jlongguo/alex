@@ -561,6 +561,28 @@ async function acceptance(){
   assert.equal(profiles.profiles.length,2);
   const firstProfile=profiles.profiles.find(profile=>profile.nickname==='R54模拟小朋友');
   assert.ok(firstProfile,'首次表单创建的孩子档案不存在');
+  await parentAction(server.base,parent,'/api/learning/assign',{
+   profileId:firstProfile.id,courseId:'english.a1.cafe',targetCompletions:1
+  });
+  const courseButton=`document.getElementById('learner-journey-start-course')`;
+  await click(cdp,'learner-journey-refresh');
+  await eventually(cdp,`!${courseButton}.disabled&&${courseButton}.textContent.includes('咖啡店')`,
+   'R105_RECOMMENDATION_AVAILABLE');
+  await click(cdp,'learner-journey-start-course');
+  await eventually(cdp,`document.getElementById('companion-lesson').value==='english.a1.cafe'&&
+   document.getElementById('companion-messages').textContent.includes('You are in a cafe')&&
+   document.activeElement.id==='companion-text'`,'R105_RECOMMENDATION_OPENS_EXACT_OFFLINE_LESSON');
+  await click(cdp,'logout');
+  await browserLogin(cdp,'learner','647220',secondCode);
+  await eventually(cdp,`document.getElementById('learner-journey-status').textContent.includes('已有 0 个可恢复会话')`,
+   'R105_SIBLING_JOURNEY_READY');
+  assert.equal(await evaluate(cdp,`${courseButton}.disabled&&${courseButton}.classList.contains('hidden')&&
+    !${courseButton}.textContent.includes('咖啡店')`),true);
+  await click(cdp,'logout');
+  await browserLogin(cdp,'learner','647219',learnerCode);
+  await eventually(cdp,`!${courseButton}.disabled&&${courseButton}.textContent.includes('咖啡店')`,
+   'R105_RECOMMENDATION_RESTORED_FOR_OWNER');
+  stages.push('assigned-offline-lesson-launch-and-sibling-isolation');
   await parentAction(server.base,parent,'/api/learners/set-pin',{
    profileId:firstProfile.id,pin:'738291'
   });
@@ -568,6 +590,7 @@ async function acceptance(){
   await eventually(cdp,`document.getElementById('auth-session-status').textContent.includes('未登录')&&
    document.getElementById('companion-messages').children.length===0`,'REVOKED_BROWSER_CLEARED',16000);
   assert.equal(await evaluate(cdp,`document.getElementById('learner-journey-resume').disabled`),true);
+  assert.equal(await evaluate(cdp,`${courseButton}.disabled&&${courseButton}.classList.contains('hidden')`),true);
   stages.push('pin-revocation-browser-clears-ui');
   return {status:'passed',stages,browser:'chromium-cdp',
    testsBrowserRendered:true,cloudAudioTested:false,rosRuntimeTested:false,

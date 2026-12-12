@@ -103,3 +103,19 @@ test('R53 HTTP 静态文件映射包含恢复脚本，且没有开放任意路�
  assert.ok(server.includes("'/learner-resume.js':'learner-resume.js'"));
  assert.match(server,/if\(req.method!=='GET'\|\|!\(pathname in assets\)\)/);
 });
+
+test('R105 想开始的课程不会从上一位孩子或失效旅程保留下来',()=>{
+ const s=state();
+ const old=s.switchOwner(A);
+ assert.equal(s.acceptJourney(A,old,{...journey(A,[]),nextCourseId:'english.a1.cafe'}),true);
+ assert.equal(s.recommendedCourse(A,old),'english.a1.cafe');
+ const now=s.switchOwner(B);
+ assert.equal(s.recommendedCourse(A,old),null);
+ assert.equal(s.acceptJourney(A,old,{...journey(A,[]),nextCourseId:'english.a1.cafe'}),false);
+ assert.equal(s.recommendedCourse(B,now),null);
+ assert.equal(s.acceptJourney(B,now,{...journey(B,[]),nextCourseId:'story.garden.lantern'}),true);
+ assert.equal(s.recommendedCourse(B,now),'story.garden.lantern');
+ assert.equal(s.acceptJourney(B,now,{...journey(B,[]),nextCourseId:'../bad'}),false);
+ s.forget();
+ assert.equal(s.recommendedCourse(B,s.token()),null);
+});
