@@ -57,3 +57,13 @@ npm --silent run software:mvp-accept -- "$SHA" /tmp/alex-mvp.tar "$ARCHIVE_SHA25
 
 R96 另测首次启动：固定端口被占用时明确报错、不影响原服务，也不留下运行锁。
 省略端口后使用系统分配的回环地址，测试家长能立即登录。
+
+### R100 · 已编译的离线试用包
+
+在构建机器的已核对 checkout，给上述验收命令加上
+`--runtime-tar /tmp/alex-offline.tar`。路径必须不存在。验收会从归档源码干净构建，
+再单独解开运行包并实测家庭工作区、离线课程、启动与恢复。成功才写包并报告摘要。
+目标机器需要 Node.js 22 或更高版本，但不需要 Git、pnpm、安装项目依赖或编译。
+
+核对运行包摘要后，进入解包得到的 `alex-offline`，按照包内 `LOCAL_WORKSPACE.md`
+初始化空的私有工作区并启动。此包不含家庭数据、依赖目录或发布许可。
