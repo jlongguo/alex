@@ -26,8 +26,9 @@ test('R70 headless Chromium 不继承 GitHub runner 的 D-Bus session/starter �
 test('R70 Chrome readiness 仍 fail closed：浏览器退出或 CDP endpoint 超时都不能当作通过',async()=>{
  const source=await readFile(resolve(root,'scripts/browser-acceptance.mjs'),'utf8');
  assert.match(source,/R54_CHROME_EXITED/);
- assert.match(source,/R54_CHROME_DEVTOOLS_NOT_READY/);
- assert.match(source,/for\(let i=0;i<180;i\+\+\)/);
+ assert.match(source,/waitForBrowserTarget\(/);
+ assert.match(source,/announcedPort!==port/);
+ assert.match(source,/AbortSignal\.timeout\(budget\)/);
  assert.match(source,/await stopProcess\(child\)/);
 });
 
