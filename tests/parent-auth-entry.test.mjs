@@ -51,7 +51,8 @@ async function post(base,path,body,cookie){
 test('Parent authorization is discoverable from the header and restricted workspaces',()=>{
   for(const id of ['auth-entry','auth-session-status','auth-demo-guide','auth-demo-close'])
     assert.ok(html.includes('id="'+id+'"'),id+' missing');
-  assert.equal((html.match(/data-parent-auth-entry/g)||[]).length,3);
+  assert.equal((html.match(/data-parent-auth-entry/g)||[]).length,4);
+  assert.match(html,/<button[^>]*id="companion-demo-entry"[^>]*data-parent-auth-entry[^>]*>/);
   assert.match(css,/#auth-entry\{/);
   assert.match(app,/document\.querySelectorAll\('\[data-parent-auth-entry\]'\)/);
 });
