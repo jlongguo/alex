@@ -186,7 +186,7 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         'restored-sibling-isolation', 'local-port-conflict-and-recovery', 'read-only-backup-discovery',
         'standalone-private-backup-export', 'standalone-backup-recovery-without-original-workspace',
         'restored-unassigned-course-journey-totals', 'read-only-local-crash-lock-diagnostics',
-        'default-conversation-and-progress-are-not-backed-up'],
+        'default-conversation-and-progress-are-not-backed-up', 'local-launch-preflight-without-exposing-parent-password'],
       localWorkspaceTestsPassed: 8,
       ...(runtime?{portableRuntime:runtime}:{}),
       runtimeEvidence: 'not-tested',

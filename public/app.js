@@ -1205,8 +1205,11 @@ async function refreshFamilyOnboarding(){
 }
 $('onboarding-resume').addEventListener('click',async event=>{
  const button=event.target.closest('button[data-onboarding-profile]');
- if(!button||authorizedActor!=='parent'||familyBusy)return;
+ if(!button||authorizedActor!=='parent')return;
  const {onboardingProfile:id,onboardingStep:step}=button.dataset;
+ // Privacy navigation is read-only and remains usable during the previous
+ // PIN save refresh. Both PIN and privacy writes still require !familyBusy.
+ if(step==='pin'&&familyBusy)return;
  const learner=onboardingReport?.learners.find(x=>x.profileId===id);
  if(!learner)return;
  if(step==='pin'&&!learner.hasCredential){

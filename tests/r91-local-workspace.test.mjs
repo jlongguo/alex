@@ -483,3 +483,49 @@ test('R109 default local mode backs up profiles without conversation text or lea
   await rm(temp,{recursive:true,force:true});
  }
 });
+
+test('R110 local launch preflight agrees with start without exposing parent passwords',
+ {timeout:25000},async()=>{
+ const temp=await mkdtemp(join(tmpdir(),'alex-r110-'));
+ const root=join(temp,'family');
+ const short='short-test';
+ let live;
+ try{
+  await json('init',root);
+  const runEnv=(extra,...args)=>run(process.execPath,[entry,...args],{
+   cwd,env:{...env,...extra},timeout:5000});
+  for(const [value,expected] of [[undefined,'missing'],['','missing'],[short,'too-short']]){
+   const extra={ALEX_PARENT_PASSWORD:value};
+   const {stdout,stderr}=await runEnv(extra,'check',root);
+   const result=JSON.parse(stdout);
+   assert.equal(result.launchStatus,'parent-password-required');
+   assert.equal(result.parentPasswordForNextStart,expected);
+   assert.equal(result.readOnly,true);
+   assert.equal(stderr,'');
+   assert.equal(stdout.includes(short),false);
+   await assert.rejects(runEnv(extra,'start',root),error=>{
+    assert.match(error.stderr,/ALEX_LOCAL_PARENT_PASSWORD_MIN_12/);
+    assert.equal(error.stderr.includes(short),false);
+    return true;
+   });
+   await absent(join(root,'.alex-local-operation.lock'));
+   assert.deepEqual(await readdir(join(root,'state')),[]);
+  }
+  const boundary='family-test!';
+  assert.equal(boundary.length,12);
+  const valid=await runEnv({ALEX_PARENT_PASSWORD:boundary},'check',root);
+  assert.equal(JSON.parse(valid.stdout).launchStatus,'ready');
+  assert.equal(JSON.parse(valid.stdout).parentPasswordForNextStart,'configured');
+  assert.equal(valid.stdout.includes(boundary),false);
+  live=await boot(root,{ALEX_PARENT_PASSWORD:boundary});
+  const login=await post(live.base,'/api/auth/login',{role:'parent',secret:boundary});
+  assert.equal(login.status,200);
+  const held=await runEnv({ALEX_PARENT_PASSWORD:undefined},'check',root);
+  assert.equal(JSON.parse(held.stdout).launchStatus,'lock-held');
+  assert.equal(JSON.parse(held.stdout).parentPasswordForNextStart,'missing');
+  assert.equal(live.logs().includes(boundary),false);
+ }finally{
+  await stop(live);
+  await rm(temp,{recursive:true,force:true});
+ }
+});
