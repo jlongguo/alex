@@ -50,3 +50,22 @@ test('R46 不允许凭无效进度生成正向学习结果',()=>{
   {profileId:A,courseId:'english.a1.intro',status:'active',targetCompletions:2}],
   progress:{byCourse:{'english.a1.intro':-1}}}),/INVALID_LEARNER_JOURNEY/);
 });
+
+test('R104 未布置的课程也计入总次数，计划仍只统计自己的课程',()=>{
+ const data={...base(),
+  plans:[{profileId:A,courseId:'english.a1.intro',status:'active',targetCompletions:3}],
+  progress:{byCourse:{'english.a1.intro':2,'science.light.shadows':1,'story.garden.lantern':1}}};
+ const r=projectLearnerJourney(data);
+ assert.equal(r.completedTextExercises,4);
+ assert.equal(r.plans[0].completed,2);
+ assert.equal(r.plans[0].remaining,1);
+ assert.equal(r.nextCourseId,'english.a1.intro');
+ assert.equal(projectLearnerJourney({...data,plans:[]}).completedTextExercises,4);
+});
+
+test('R104 未布置课程也必须提供有效且有界的练习计数',()=>{
+ for(const value of [-1,1.5,'2',Number.MAX_SAFE_INTEGER]){
+  assert.throws(()=>projectLearnerJourney({...base(),
+   progress:{byCourse:{a:2,b:value}}}),/INVALID_LEARNER_JOURNEY/);
+ }
+});

@@ -2436,6 +2436,7 @@ $('companion-form').addEventListener('submit',async e=>{
   $('companion-text').value='';
   showCompanion(result.session);
   await refreshCompanionInfo();
+  if(result.milestone&&authorizedActor==='child')void refreshLearnerJourney();
   companionNotice(result.source==='model'
     ?'模型回复已完整保存；不能生成教学达标证明，也未执行设备动作。'
     :result.milestone

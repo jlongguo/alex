@@ -58,6 +58,7 @@
 - POST /api/companion/open：新增可选 lessonId（仅对应 english/story/quiz 等互动模式），打开指定的课程会话；自由 chat 不能携带 lessonId。
 - POST /api/skills/invoke：仍经过 SkillRegistry / PolicyEngine 检查，可为互动课程携带匹配的 lessonId。
 - GET /api/learning/plans 和 GET /api/learning/overview：家长可查看所有课程计划、按 profileId 筛选，独立学习者只能看自己的计划和已完成/目标次数。
+- GET /api/learning/journey：`completedTextExercises` 汇总这个学习者仍保留的文字完成记录，包括未布置的课程。每个计划的进度仍只看对应课程；这不是分数、口语能力或全部历史次数。
 - POST /api/learning/assign、/api/learning/change、/api/learning/delete：家长分配、暂停/恢复、删除课程目标；不会自动执行任何设备动作。
 - GET /api/companion/progress?scope=self：新增 byCourse、scienceTextQuizzesCompleted、retentionLimit；仅统计系统确认完成的离线文本练习，不是模型生成成绩。
 - GET /api/privacy/export 包含 learningPlans、learningEvidence；POST /api/privacy/erase 在 child/all 范围清理相关课程计划及文字完成证据。明确删除聊天或学习者也清理对应记录；自动会话轮换除外。
