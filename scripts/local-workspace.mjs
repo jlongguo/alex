@@ -148,9 +148,9 @@ async function recoverWorkspace(backup,target){
 }
 async function main(argv){
  const [action,rootArg,second,third]=argv;
- const lengths={init:[2],check:[2],start:[2,3],backups:[2],backup:[3],verify:[3],restore:[4],'restore-from':[3]};
+ const lengths={init:[2],check:[2],start:[2,3],backups:[2],backup:[3],'backup-to':[3],verify:[3],restore:[4],'restore-from':[3]};
  if(!Object.hasOwn(lengths,action)||!lengths[action].includes(argv.length)||argv.some(v=>!v))
-  fail('Usage: local-workspace init|check|backups ROOT; start ROOT [PORT]; backup|verify ROOT NAME; restore ROOT NAME NEW_ROOT; restore-from BACKUP_DIR NEW_ROOT');
+  fail('Usage: local-workspace init|check|backups ROOT; start ROOT [PORT]; backup|verify ROOT NAME; backup-to ROOT NEW_BACKUP_DIR; restore ROOT NAME NEW_ROOT; restore-from BACKUP_DIR NEW_ROOT');
  if(action==='init'){
   const root=await createLayout(rootArg);
   await markReady(root);
@@ -169,6 +169,13 @@ async function main(argv){
   return;
  }
  if(action==='backups')return listBackups(layout);
+ if(action==='backup-to'){
+  const destination=await childPath(second);
+  if(overlaps(layout.root,destination))fail('ALEX_LOCAL_OVERLAPPING_WORKSPACE');
+  await privateDir(dirname(destination));
+  return withOperation(layout,()=>
+   createOfflineBackup({sourceDir:layout.state,destinationDir:destination}));
+ }
  const backup=makeBackupPath(layout,second);
  if(action==='verify'){
   await privateDir(backup);
