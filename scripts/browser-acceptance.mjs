@@ -448,9 +448,30 @@ async function acceptance(){
   assert.equal(await evaluate(cdp,"document.getElementById('learner-profile').value"),partialId);
   assert.equal(await evaluate(cdp,"document.getElementById('onboarding-form').classList.contains('hidden')"),true);
   await input(cdp,'learner-pin','647220');
-  await evaluate(cdp,`document.getElementById('learner-pin-form').requestSubmit();true`);
+  // Hold a real but unrelated refresh after the PIN save. The visible guided
+  // link must still select the right child before that background refresh ends.
+  await evaluate(cdp,`(()=>{
+   const original=window.fetch;
+   let pinSaved=false;
+   window.fetch=async (...args)=>{
+    const path=args[0];
+    if(pinSaved&&path==='/api/skills/governance'){
+     window.fetch=original;
+     await new Promise(resolve=>{window.releaseOnboardingRefresh=resolve;});
+    }
+    const response=await original(...args);
+    if(path==='/api/learners/set-pin'&&response.ok)pinSaved=true;
+    return response;
+   };
+   document.getElementById('learner-pin-form').requestSubmit();
+   return true;
+  })()`);
+  await eventually(cdp,`typeof window.releaseOnboardingRefresh==='function'`,'R110_ONBOARDING_REFRESH_HELD');
   await waitResume('privacy');
-  assert.equal(await evaluate(cdp,"document.getElementById('learner-privacy-profile').value"),partialId);
+  assert.equal(await evaluate(cdp,"document.getElementById('learner-privacy-profile').value"),partialId,
+   'R110 guided privacy link must select the unfinished child during refresh');
+  await evaluate(cdp,`window.releaseOnboardingRefresh();delete window.releaseOnboardingRefresh;true`);
+  await eventually(cdp,`document.getElementById('notice').textContent.includes('学习者专属登录代码')`,'R110_PIN_SAVE_FINISHED');
   await eventually(cdp,`document.getElementById('learner-privacy-status').textContent.includes('当前孩子授权已加载')`,'R89_PRIVACY_READY');
   assert.equal(await evaluate(cdp,`document.querySelectorAll('#learner-privacy-form input:checked').length`),0);
   await evaluate(cdp,`document.getElementById('learner-privacy-form').requestSubmit();true`);
@@ -461,7 +482,7 @@ async function acceptance(){
   assert.equal(recovery.status,200);
   const secondCode=(await recovery.json()).learners.find(row=>row.profileId===partialId)?.code;
   assert.match(secondCode,/^[a-f0-9]{12}$/);
-  stages.push('family-onboarding-ui','family-onboarding-resumes-existing-profile','multi-child-onboarding-entry');
+  stages.push('family-onboarding-ui','family-onboarding-resumes-existing-profile','guided-privacy-during-pending-refresh','multi-child-onboarding-entry');
   await click(cdp,'logout');
   await browserLogin(cdp,'learner','647219',learnerCode);
   assert.equal(await evaluate(cdp,`document.getElementById('onboarding-result').textContent`),'');

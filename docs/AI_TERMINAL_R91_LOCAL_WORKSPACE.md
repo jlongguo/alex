@@ -29,7 +29,8 @@ unset ALEX_PARENT_PASSWORD
 如果异常退出后提示实例已存在，再运行 `check`。除了目录检查，它会分别检查工作区操作锁
 和数据写入锁。看 `launchStatus`：`lock-held` 表示锁关联的 PID 有响应（不证明它一定是原服务）；
 `lock-review-required` 表示锁仍在且无法判断为活跃，应保留原目录并人工核对；有独立备份时可恢复到新目录。
-`ready` 仅表示编译文件存在且没有发现锁，不保证端口或密码可用。检查不会终止进程、删除锁或修改家庭数据。 `conversationRetentionForNextStart` 是按当前命令环境推算的下次启动模式，不代表已运行实例的配置。
+首次在未设置家长密码时运行 `check`，会提示 `parent-password-required`；`parentPasswordForNextStart` 区分未设置（`missing`）、不足 12 个字符（`too-short`）和已满足长度（`configured`），不输出密码。
+`ready` 表示静态启动检查通过，不保证指定端口空闲。检查不会终止进程、删除锁或修改家庭数据。密码状态和 `conversationRetentionForNextStart` 都只反映当前命令环境下的下一次启动，不代表已运行实例的配置。
 
 ## 离线备份与还原
 

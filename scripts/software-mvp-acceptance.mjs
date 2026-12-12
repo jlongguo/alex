@@ -164,7 +164,9 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
     }
     const result = await stage('isolated-workspace', process.execPath,
       ['--test','--test-reporter=tap','tests/r91-local-workspace.test.mjs'], runDirectory, 65000);
-    if (!/^# tests 8$/m.test(result.stdout) || !/^# pass 8$/m.test(result.stdout) ||
+    const expectedWorkspaceTests = 9;
+    const summaryCount = key => Number(result.stdout.match(new RegExp('^# '+key+' (\\d+)$','m'))?.[1]);
+    if (summaryCount('tests') !== expectedWorkspaceTests || summaryCount('pass') !== expectedWorkspaceTests ||
         !/^# fail 0$/m.test(result.stdout) || !/^# skipped 0$/m.test(result.stdout) ||
         !/^# todo 0$/m.test(result.stdout)) throw Error('ACCEPTANCE_INCOMPLETE_WORKSPACE_EVIDENCE');
     let runtime;
@@ -175,7 +177,7 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         throw Error(error.code==='EEXIST'?'ACCEPTANCE_RUNTIME_OUTPUT_EXISTS':'ACCEPTANCE_RUNTIME_OUTPUT_FAILED',{cause:error});
       }
       runtime={archiveSha256:sha256(runtimeBytes),archiveBytes:runtimeBytes.length,
-        workspaceTestsPassed:8,projectDependencyInstallRequiredOnTarget:false};
+        workspaceTestsPassed:expectedWorkspaceTests,projectDependencyInstallRequiredOnTarget:false};
     }
     return {
       schema: 'alex.dev/offline-software-acceptance/v1',
@@ -186,8 +188,8 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         'restored-sibling-isolation', 'local-port-conflict-and-recovery', 'read-only-backup-discovery',
         'standalone-private-backup-export', 'standalone-backup-recovery-without-original-workspace',
         'restored-unassigned-course-journey-totals', 'read-only-local-crash-lock-diagnostics',
-        'default-conversation-and-progress-are-not-backed-up'],
-      localWorkspaceTestsPassed: 8,
+        'default-conversation-and-progress-are-not-backed-up', 'local-launch-preflight-without-exposing-parent-password'],
+      localWorkspaceTestsPassed: expectedWorkspaceTests,
       ...(runtime?{portableRuntime:runtime}:{}),
       runtimeEvidence: 'not-tested',
       releaseApproved: false, deploymentPerformed: false, physicalSafetyCertified: false,

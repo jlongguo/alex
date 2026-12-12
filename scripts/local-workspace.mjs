@@ -100,9 +100,13 @@ function requestedConversationRetention(value=process.env.ALEX_CONVERSATION_PERS
  if(value==='1')return 'workspace-conversations-and-progress';
  return 'invalid';
 }
+function parentPasswordStatus(value=process.env.ALEX_PARENT_PASSWORD){
+ if(value===undefined||value==='')return 'missing';
+ return value.length<12?'too-short':'configured';
+}
 function serverEnv(layout,port){
  const password=process.env.ALEX_PARENT_PASSWORD;
- if(typeof password!=='string'||password.length<12)fail('ALEX_LOCAL_PARENT_PASSWORD_MIN_12');
+ if(parentPasswordStatus(password)!=='configured')fail('ALEX_LOCAL_PARENT_PASSWORD_MIN_12');
  const persistent=process.env.ALEX_CONVERSATION_PERSIST??'0';
  if(requestedConversationRetention(persistent)==='invalid')fail('ALEX_LOCAL_INVALID_PERSISTENCE_MODE');
  // Whitelist explicit settings. Do not inherit provider credentials, NODE_OPTIONS,
@@ -171,17 +175,18 @@ async function main(argv){
    inspectWriterLease(join(layout.state,'.alex-writer.lock')),
   ]);
   const conversationRetentionForNextStart=requestedConversationRetention();
+  const parentPasswordForNextStart=parentPasswordStatus();
   const locks=[operationLock,stateWriterLock];
   const lockNeedsReview=locks.some(lock=>lock.status!=='absent'&&lock.processState!=='responsive');
   const launchStatus=lockNeedsReview?'lock-review-required':
    locks.some(lock=>lock.status!=='absent')?'lock-held':
    !buildPresent?'build-missing':conversationRetentionForNextStart==='invalid'?
-   'invalid-retention-config':'ready';
+   'invalid-retention-config':parentPasswordForNextStart!=='configured'?'parent-password-required':'ready';
   return {status:'workspace-ready',workspace:layout.root,offlineOnly:true,
    nodeVersion:process.versions.node,buildPresent,
    operationLockPresent:operationLock.status!=='absent',
    stateWriterLockPresent:stateWriterLock.status!=='absent',
-   launchStatus,operationLock,stateWriterLock,conversationRetentionForNextStart,readOnly:true};
+   launchStatus,operationLock,stateWriterLock,conversationRetentionForNextStart,parentPasswordForNextStart,readOnly:true};
  }
  if(action==='start'){
   const requestedPort=second??'0';
