@@ -4,7 +4,7 @@
  'use strict';
  const ownerPattern=/^learner:profile-[0-9a-f-]{36}$/;
  function createLearnerResumeState(){
-  let owner=null,revision=0,recentId=null;
+  let owner=null,revision=0,recentId=null,nextCourseId=null;
   const sessionIds=new Set();
   const current=(identity,token)=>identity===owner&&token===revision&&
    ownerPattern.test(identity);
@@ -12,7 +12,7 @@
    switchOwner(identity){
     const next=ownerPattern.test(identity??'')?identity:null;
     if(next!==owner){
-     owner=next;revision++;recentId=null;sessionIds.clear();
+     owner=next;revision++;recentId=null;nextCourseId=null;sessionIds.clear();
     }
     return revision;
    },
@@ -28,16 +28,21 @@
      ids.add(s.id);
     }
     if(report.recentSessionId!==null&&!ids.has(report.recentSessionId))return false;
+    const next=report.nextCourseId??null;
+    if(next!==null&&(typeof next!=='string'||next.length>128||!/^[a-z0-9._-]+$/.test(next)))
+     return false;
     recentId=report.recentSessionId;
+    nextCourseId=next;
     sessionIds.clear();
     for(const id of ids)sessionIds.add(id);
     return true;
    },
    latest(identity,token){return current(identity,token)?recentId:null;},
+   recommendedCourse(identity,token){return current(identity,token)?nextCourseId:null;},
    owns(identity,token,id){return current(identity,token)&&sessionIds.has(id);},
    forget(){
     // 不再允许之前发出的任何异步请求提交会话或学习进度。
-    revision++;recentId=null;sessionIds.clear();
+    revision++;recentId=null;nextCourseId=null;sessionIds.clear();
    }
   });
  }

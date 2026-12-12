@@ -150,6 +150,7 @@ function applySession(session){
  authorizedActor=session.mode==='local'&&session.authenticated?session.actor:null;
  const companionIdentity=session.learnerId?'learner:'+session.learnerId:authorizedActor;
  learnerResume.switchOwner(companionIdentity);
+ renderJourneyCourse();
  $('learner-journey-resume').disabled=true;
  if(companionActor!==companionIdentity) {
   companionIdentityEpoch++;
@@ -2003,6 +2004,7 @@ async function refreshCompanionInfo(){
    const courses=(await courseResponse.json()).courses;
    if(!stillCurrent())return;
    curriculum=courses;
+   renderJourneyCourse();
   }
   fillLessonOptions($('companion-mode').value);
   const assigned=await fetch('/api/learning/overview',{cache:'no-store'});
@@ -2084,6 +2086,26 @@ async function restoreCompanion(id) {
  return session;
 }
 $('companion-progress-scope').addEventListener('change',()=>void refreshCompanionProgress());
+function recommendedJourneyCourse(){
+ if(authorizedActor!=='child')return null;
+ const id=learnerResume.recommendedCourse(companionActor,learnerResume.token());
+ return curriculum.find(course=>course.id===id&&['english','story','quiz'].includes(course.mode))??null;
+}
+function renderJourneyCourse(){
+ const button=$('learner-journey-start-course');
+ const course=recommendedJourneyCourse();
+ button.classList.toggle('hidden',!course);
+ button.disabled=!course;
+ button.textContent=course?'开始：'+course.title:'开始推荐课程';
+}
+$('learner-journey-start-course').addEventListener('click',()=>{
+ const course=recommendedJourneyCourse();
+ const launcher=$('companion-new');
+ if(!course||companionBusy||launcher.disabled)return;
+ $('companion-mode').value=course.mode;
+ fillLessonOptions(course.mode,course.id);
+ launcher.click();
+});
 // R46 只读旅程：儿童只能看到自己的会话元数据，不能触发设备动作。
 async function refreshLearnerJourney(){
  const status=$('learner-journey-status'),list=$('learner-journey-plans');
@@ -2103,9 +2125,9 @@ async function refreshLearnerJourney(){
   if(!learnerResume.current(identity,token))return;
   if(!learnerResume.acceptJourney(identity,token,report))
    throw Error('学习旅程身份或会话数据验证失败');
-  const course=curriculum.find(c=>c.id===report.nextCourseId);
+  renderJourneyCourse();
   status.textContent='已有 '+report.sessions.length+' 个可恢复会话 · 文字练习记录 '+
-   report.completedTextExercises+' 次。'+(course?'建议继续：'+course.title:'目前没有待完成的学习计划。');
+   report.completedTextExercises+' 次。'+(report.nextCourseId?'有家长推荐课程。':'目前没有待完成的学习计划。');
   list.innerHTML=report.plans.map(plan=>{
    const title=curriculum.find(c=>c.id===plan.courseId)?.title??plan.courseId;
    return '<p>'+esc(title)+' · '+esc(plan.status)+
@@ -2115,6 +2137,7 @@ async function refreshLearnerJourney(){
  }catch(error){
   if(!learnerResume.current(identity,token))return;
   learnerResume.forget();
+  renderJourneyCourse();
   status.textContent=error.message;
   list.replaceChildren();button.disabled=true;
  }
