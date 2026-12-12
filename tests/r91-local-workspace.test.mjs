@@ -4,6 +4,7 @@ import {execFile,spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {chmod,lstat,mkdir,mkdtemp,readFile,readdir,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
+import {createServer} from 'node:http';
 import {join,resolve} from 'node:path';
 import {promisify} from 'node:util';
 
@@ -15,8 +16,8 @@ const env={...process.env,ALEX_PARENT_PASSWORD:password,ALEX_CONVERSATION_PERSIS
 const invoke=(...args)=>run(process.execPath,[entry,...args],{cwd,env,timeout:5000});
 const json=async(...args)=>JSON.parse((await invoke(...args)).stdout);
 const absent=async file=>assert.rejects(lstat(file),{code:'ENOENT'});
-async function boot(workspace,extraEnv={}){
- const child=spawn(process.execPath,[entry,'start',workspace,'0'],{
+async function boot(workspace,extraEnv={},portArg=['0']){
+ const child=spawn(process.execPath,[entry,'start',workspace,...portArg],{
   cwd,env:{...env,...extraEnv},stdio:['ignore','pipe','pipe']});
  let output='',errors='';
  return new Promise((resolve,reject)=>{
@@ -201,6 +202,44 @@ test('R95 packaged local CLI keeps completed offline lessons and an unfinished s
   assert.deepEqual((await isolated.json()).progress.byCourse,{});
  }finally{
   await stop(live);await stop(clone);
+  await rm(temp,{recursive:true,force:true});
+ }
+});
+
+
+test('R96 local CLI recovers from an occupied port and starts with a system-selected port',
+ {timeout:20000},async()=>{
+ const temp=await mkdtemp(join(tmpdir(),'alex-r96-'));
+ const root=join(temp,'family');
+ const blocker=createServer((_req,res)=>res.end('unrelated local service'));
+ let live;
+ try{
+  const listening=once(blocker,'listening');
+  blocker.listen(0,'127.0.0.1');
+  await listening;
+  const port=blocker.address().port;
+  await json('init',root);
+  await assert.rejects(invoke('start',root,String(port)),error=>{
+   assert.equal(error.code,1);
+   assert.match(error.stderr,/ALEX_SERVER_PORT_IN_USE/);
+   assert.doesNotMatch(error.stdout,/Home Agent OS ready/);
+   return true;
+  });
+  let checked=await json('check',root);
+  assert.equal(checked.operationLockPresent,false);
+  assert.equal(checked.stateWriterLockPresent,false);
+  assert.equal(await (await fetch('http://127.0.0.1:'+port)).text(),'unrelated local service');
+  live=await boot(root,{},[]);
+  assert.notEqual(Number(new URL(live.base).port),port);
+  const login=await post(live.base,'/api/auth/login',{role:'parent',secret:password});
+  assert.equal(login.status,200);
+  await stop(live);live=null;
+  checked=await json('check',root);
+  assert.equal(checked.operationLockPresent,false);
+  assert.equal(checked.stateWriterLockPresent,false);
+ }finally{
+  await stop(live);
+  if(blocker.listening)await new Promise(resolve=>blocker.close(resolve));
   await rm(temp,{recursive:true,force:true});
  }
 });

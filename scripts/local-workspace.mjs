@@ -107,9 +107,9 @@ async function launch(layout,port){
 }
 async function main(argv){
  const [action,rootArg,second,third]=argv;
- const lengths={init:2,check:2,start:3,backup:3,verify:3,restore:4};
- if(!Object.hasOwn(lengths,action)||argv.length!==lengths[action]||argv.some(v=>!v))
-  fail('Usage: local-workspace init|check ROOT; start ROOT PORT; backup|verify ROOT NAME; restore ROOT NAME NEW_ROOT');
+ const lengths={init:[2],check:[2],start:[2,3],backup:[3],verify:[3],restore:[4]};
+ if(!Object.hasOwn(lengths,action)||!lengths[action].includes(argv.length)||argv.some(v=>!v))
+  fail('Usage: local-workspace init|check ROOT; start ROOT [PORT]; backup|verify ROOT NAME; restore ROOT NAME NEW_ROOT');
  if(action==='init'){
   const root=await createLayout(rootArg);
   await markReady(root);
@@ -121,8 +121,9 @@ async function main(argv){
   operationLockPresent:await exists(join(layout.root,'.alex-local-operation.lock')),
   stateWriterLockPresent:await exists(join(layout.state,'.alex-writer.lock'))};
  if(action==='start'){
-  if(!/^\d{1,5}$/.test(second)||Number(second)>65535)fail('ALEX_LOCAL_INVALID_PORT');
-  process.exitCode=await launch(layout,Number(second));
+  const requestedPort=second??'0';
+  if(!/^\d{1,5}$/.test(requestedPort)||Number(requestedPort)>65535)fail('ALEX_LOCAL_INVALID_PORT');
+  process.exitCode=await launch(layout,Number(requestedPort));
   return;
  }
  const backup=makeBackupPath(layout,second);
