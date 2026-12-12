@@ -286,10 +286,10 @@ test('R98 local CLI discovers backup names without reading or certifying their c
  }
 });
 
-test('R101 restores a standalone backup when the original household workspace is gone',
+test('R103 writes a private independent backup and recovers it without the original workspace',
  {timeout:30000},async()=>{
- const temp=await mkdtemp(join(tmpdir(),'alex-r101-'));
- const root=join(temp,'original'),archived=join(temp,'saved-backup'),target=join(temp,'new-family');
+ const temp=await mkdtemp(join(tmpdir(),'alex-r103-'));
+ const root=join(temp,'original'),archived=join(temp,'saved backup'),target=join(temp,'new-family');
  const rejected=join(temp,'must-not-create'),bad=join(temp,'corrupt-backup');
  let live,clone;
  try{
@@ -304,10 +304,33 @@ test('R101 restores a standalone backup when the original household workspace is
   const pin='402611';
   const learner=await post(live.base,'/api/learners/set-pin',{profileId,pin},parent.cookie);
   assert.equal(learner.status,200);
+  await assert.rejects(invoke('backup-to',root,archived),/ALEX_INSTANCE_ALREADY_RUNNING/);
+  await absent(archived);
   await stop(live);live=null;
 
-  const snapshot=await json('backup',root,'recovery');
-  await cp(join(root,'backups','recovery'),archived,{recursive:true});
+  const shared=join(temp,'shared');
+  await mkdir(shared,{mode:0o755});
+  await chmod(shared,0o755);
+  await assert.rejects(invoke('backup-to',root,join(shared,'copy')),
+   /ALEX_LOCAL_DIRECTORY_MUST_BE_OWNED_AND_PRIVATE/);
+  await absent(join(shared,'copy'));
+  const internal=join(root,'backups','not-independent');
+  await assert.rejects(invoke('backup-to',root,internal),/ALEX_LOCAL_OVERLAPPING_WORKSPACE/);
+  await absent(internal);
+  await symlink(join(root,'backups'),join(temp,'internal-alias'));
+  await assert.rejects(invoke('backup-to',root,join(temp,'internal-alias','not-independent')),
+   /ALEX_LOCAL_OVERLAPPING_WORKSPACE/);
+  await absent(internal);
+
+  const snapshot=await json('backup-to',root,archived);
+  assert.equal(snapshot.verified.status,'verified');
+  assert.equal((await lstat(archived)).mode&0o777,0o700);
+  for(const name of await readdir(archived))
+   assert.equal((await lstat(join(archived,name))).mode&0o777,0o600);
+  const manifestBefore=await readFile(join(archived,'backup-manifest.json'));
+  await assert.rejects(invoke('backup-to',root,archived),/EEXIST/);
+  assert.deepEqual(await readFile(join(archived,'backup-manifest.json')),manifestBefore);
+  assert.deepEqual(await readdir(join(root,'backups')),[]);
   await rename(root,join(temp,'disconnected'));
   await absent(root);
   const originalNames=(await readdir(archived)).sort();

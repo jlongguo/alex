@@ -40,13 +40,22 @@ npm run alex:local -- restore "$HOME/alex-family" first-backup "$HOME/alex-famil
 
 备份只在工作区停止后执行，覆盖其状态目录顶层 JSON/JSONL，不包含父母启动密码、外部文件或未落盘的聊天。备份含家庭私有数据，保持本地私有权限；如果离开设备，请另行加密。恢复只复制到全新工作区，不覆盖现有部署。让系统分配端口启动恢复副本并亲自核对档案、独立登录和所需记录，再决定是否切换。若看到写入锁仍存在，先确认进程是否真正退出，不要直接删除锁。
 
-## 原工作区不在时，从单独保存的备份恢复
+## 在工作区外备份并在原目录丢失后恢复
 
-在另一处私有位置保留完整的备份目录（包含 `backup-manifest.json` 和清单中的文件），
-不要只留一个清单。复制时保留私有目录权限，选择只有你本人可访问的解密位置。
+关停 Alex，把备份直接写到工作区外一个仅本人可访问的父目录。下面的 `mkdir` 只需运行一次，
+用新的备份目录名保存后续快照：
 
 ```bash
-npm run alex:local -- restore-from "$HOME/alex-saved-backup" "$HOME/alex-family-recovered"
+mkdir -m 700 "$HOME/alex-saved-backups"
+npm run alex:local -- backup-to "$HOME/alex-family" "$HOME/alex-saved-backups/first"
+```
+
+新备份目录必须不存在，不能与原工作区重叠。命令使用原备份校验且不会覆盖旧备份。
+保留整个目录（含 `backup-manifest.json` 和清单中的文件）。只放在同一块磁盘不能防磁盘损坏；
+备份未加密，如要带离此设备，请另行加密，并在本人可访问的私有位置解密。
+
+```bash
+npm run alex:local -- restore-from "$HOME/alex-saved-backups/first" "$HOME/alex-family-recovered"
 ```
 
 不需要原工作区或原机器。目标目录必须不存在，父目录须已存在。只恢复校验通过的备份，
