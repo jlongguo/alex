@@ -61,10 +61,10 @@ async function stopProcess(child,signal='SIGTERM'){
  child.kill(signal);
  await timeout(exiting,8000,'STOP_CHILD');
 }
-async function startAlex(dir){
+async function startAlex(dir, mode='local'){
  const env={
-  HOST:'127.0.0.1',PORT:'0',AUTH_MODE:'local',ALEX_PARENT_PASSWORD:'r54-only-test-parent-password',
-  ALEX_CHILD_PIN:'778844',ALEX_CONVERSATION_PERSIST:'1',AGENT_PROVIDER:'rules',
+  HOST:'127.0.0.1',PORT:'0',AUTH_MODE:mode,ALEX_PARENT_PASSWORD:'r54-only-test-parent-password',
+  ALEX_CHILD_PIN:'778844',ALEX_CONVERSATION_PERSIST:mode==='local'?'1':'0',AGENT_PROVIDER:'rules',
   ALEX_CHAT_PROVIDER:'offline',ALEX_AUDIO_PROVIDER:'disabled',
   ALEX_REALTIME_PROVIDER:'disabled',ALEX_SPEECH_STREAM_PROVIDER:'disabled',
   ...Object.fromEntries(Object.entries(envFiles).map(([key,name])=>[key,join(dir,name)]))
@@ -361,7 +361,7 @@ async function voiceHandoffJourney(cdp){
 
 async function acceptance(){
  const root=await mkdtemp(join(tmpdir(),'alex-r54-browser-'));
- let server=null,chrome=null,cdp=null,otherTab=null,virtualDevice=null,primaryError=null;
+ let server=null,demo=null,chrome=null,cdp=null,otherTab=null,virtualDevice=null,primaryError=null;
  const stages=[];
  try{
   await mkdir(join(root,'alex-state'));
@@ -383,9 +383,31 @@ async function acceptance(){
    }});
    window.SpeechSynthesisUtterance=class {constructor(text){this.text=text;}};
   `});
+  await mkdir(join(root,'demo-state'));
+  demo=await startAlex(join(root,'demo-state'),'demo');
+  await cdp.send('Page.navigate',{url:demo.base+'/#overview'});
+  await eventually(cdp,`document.getElementById('auth-session-status')?.textContent.includes('演示模式')&&
+   document.getElementById('robot')?.children.length>0`,'R123_DEMO_MAP_AND_MODE');
+  assert.equal(await evaluate(cdp,`(()=>{
+   const entry=document.getElementById('companion-demo-entry');
+   return Boolean(entry&&entry.getClientRects().length)&&
+    document.getElementById('companion-provider').textContent.includes('演示模式')&&
+    document.getElementById('companion-new').disabled&&document.getElementById('companion-send').disabled;
+  })()`),true,'R123 demo terminal must explain how to unlock local mode beside its disabled controls');
+  await click(cdp,'companion-demo-entry');
+  await eventually(cdp,`!document.getElementById('auth-demo-guide').classList.contains('hidden')&&
+   document.getElementById('auth-form').classList.contains('hidden')&&
+   document.getElementById('auth-demo-guide').textContent.includes('互动终端')`,'R123_DEMO_SHOWS_SETUP_NOT_PASSWORD_FORM');
+  await click(cdp,'auth-demo-close');
+  assert.equal(await evaluate(cdp,`document.activeElement.id`),'companion-demo-entry');
+  stages.push('demo-map-and-inline-offline-terminal-setup-stay-distinct');
   await cdp.send('Page.navigate',{url:server.base});
   await browserLogin(cdp,'parent',server.env.ALEX_PARENT_PASSWORD);
   stages.push('parent-browser-login');
+  assert.equal(await evaluate(cdp,`document.getElementById('companion-demo-entry').classList.contains('hidden')&&
+   !document.getElementById('companion-new').disabled`),true,
+   'R123 verified local sessions must not keep demo setup controls');
+
   const parent=await parentCookie(server.base,server.env.ALEX_PARENT_PASSWORD);
   const pairing=await parentAction(server.base,parent,'/api/devices/pair/start',{});
   const device=await parentAction(server.base,null,'/api/devices/pair/complete',{code:pairing.code,name:'R87 网格设备'});
@@ -841,7 +863,7 @@ async function acceptance(){
   const cleanupErrors=[];
   otherTab?.close();
   cdp?.close();
-  for(const child of [chrome?.child,virtualDevice,server?.child]){
+  for(const child of [chrome?.child,virtualDevice,server?.child,demo?.child]){
    try{await stopProcess(child);}
    catch(error){cleanupErrors.push(error);}
   }

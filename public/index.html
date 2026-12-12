@@ -94,6 +94,7 @@
       <section class="panel events-panel companion-panel" id="companion-section" data-nav-view="overview" aria-labelledby="companion-heading">
         <div class="panel-header"><div><div class="eyebrow">AI COMPANION · SOFTWARE-FIRST</div><h2 id="companion-heading">Alex 互动终端</h2></div><span id="companion-provider" class="pill">未连接</span></div>
         <p class="helper">先以文字验证完整对话链路。英语练习、互动故事可离线使用；自由聊天需要家长明确配置模型。聊天不会自动控制设备；语音输入/朗读仅在浏览器支持并获得用户操作时启用；浏览器语音识别可能使用厂商云服务，不保证本地离线处理。</p>
+        <button type="button" id="companion-demo-entry" class="secondary-btn auth-inline-button hidden" data-parent-auth-entry aria-haspopup="dialog" aria-controls="auth-overlay">查看本地互动终端启动方法</button>
         <div class="companion-tools">
           <label for="companion-mode">互动模式</label>
           <select id="companion-mode"><option value="english">A1 英语练习</option><option value="story">分支故事</option><option value="quiz">科学小问答</option><option value="chat">自由聊天（需模型）</option></select>
@@ -491,7 +492,7 @@
     </form>
     <section id="auth-demo-guide" class="auth-card hidden" aria-labelledby="auth-demo-title">
       <h2 id="auth-demo-title">启用本地家长授权</h2>
-      <p>当前服务器运行在演示模式，页面上的角色选择不等于经过验证的家长身份。不能在 Demo 模式直接授权设备或审批任务。</p>
+      <p>当前是演示模式：家庭地图和本机模拟机器人可以直接体验。Alex 互动终端、设备授权和任务审批需要本地家庭身份。页面上的角色选择不等于家长已登录。</p>
       <p>请先停止当前服务，在项目根目录运行下面的命令。脚本会在终端安全地询问家长密码（至少 12 位），密码不会发送给当前页面。</p>
       <pre class="auth-command">bash scripts/start-local.sh</pre>
       <p>重新打开控制台后，选择「家长」并输入刚才设置的密码，即可进行设备配对、任务审批和家庭管理。如需儿童身份，可在启动前单独配置 ALEX_CHILD_PIN。</p>
