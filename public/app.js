@@ -169,7 +169,19 @@ function applySession(session){
   companionPrivacy={...deniedVoice};voiceBridge.setConsent(companionPrivacy);
   privacyPollAt=0;
   companionActor=companionIdentity;companionSessionId=null;
+  if(companionAbort){
+   companionAbort.abort();companionAbort=null;companionBusy=false;
+  }
+  $('companion-text').value='';
   $('companion-messages').replaceChildren();
+  $('companion-history').replaceChildren(new Option('选择历史会话',''));
+  $('companion-assignments').replaceChildren();
+  $('companion-course-progress').replaceChildren();
+  $('companion-progress-summary').textContent='';
+  $('learner-journey-plans').replaceChildren();
+  $('learner-journey-status').textContent='';
+  $('companion-cancel').disabled=true;
+  companionState('idle');companionNotice('');
  }
  for(const id of ['companion-new','companion-delete','companion-text','companion-send','companion-mode','companion-history','companion-progress-scope']){
   $(id).disabled=!authorizedActor;
@@ -2447,10 +2459,13 @@ $('companion-form').addEventListener('submit',async e=>{
  streamingSpeechBridge.interrupt('chat-submit');
  companionState('thinking');
  const controller=new AbortController();companionAbort=controller;
+ const epoch=companionIdentityEpoch;
+ const active=()=>companionAbort===controller&&epoch===companionIdentityEpoch&&!!authorizedActor;
  try{
   if(!companionSessionId){
    const created=await api('/api/companion/open',{mode:$('companion-mode').value,
     ...($('companion-mode').value!=='chat'?{lessonId:$('companion-lesson').value}:{})});
+   if(!active())return;
    companionSessionId=created.session.id;
    showCompanion(created.session);
   }
@@ -2463,11 +2478,14 @@ $('companion-form').addEventListener('submit',async e=>{
    body:JSON.stringify({id:baseId,text}),signal:controller.signal
   });
   const result=await receiveCompanionStream(response,delta=>{
+   if(!active())return;
    preview.body.textContent+=delta;container.scrollTop=container.scrollHeight;
   });
+  if(!active())return;
   $('companion-text').value='';
   showCompanion(result.session);
   await refreshCompanionInfo();
+  if(!active())return;
   if(result.milestone&&authorizedActor==='child')void refreshLearnerJourney();
   companionNotice(result.source==='model'
     ?'模型回复已完整保存；不能生成教学达标证明，也未执行设备动作。'
@@ -2478,17 +2496,21 @@ $('companion-form').addEventListener('submit',async e=>{
    companionState('idle');speakCompanion(result.assistant.text,result.session.mode);
   }
  }catch(err){
+  if(!active())return;
   if(companionSessionId){
    try{await restoreCompanion(companionSessionId);}
-   catch{$('companion-messages').replaceChildren();}
+   catch{if(active())$('companion-messages').replaceChildren();}
   }
+  if(!active())return;
   companionState(controller.signal.aborted?'idle':'error');
   companionNotice(controller.signal.aborted?'已取消本轮，未完成的预览不作为会话记录。':
     '回复未完成，已丢弃页面预览：'+err.message,!controller.signal.aborted);
  }finally{
-  if(companionAbort===controller)companionAbort=null;
-  companionBusy=false;$('companion-send').disabled=!authorizedActor;
-  $('companion-cancel').disabled=true;
+  if(companionAbort===controller){
+   companionAbort=null;
+   companionBusy=false;$('companion-send').disabled=!authorizedActor;
+   $('companion-cancel').disabled=true;
+  }
  }
 });
 $('companion-cancel').addEventListener('click',()=>{
