@@ -146,8 +146,10 @@ function renderAuthEntry(session){
  else if(session.actor==='child'){status.textContent=session.learnerId?'独立学习者已登录':'共享儿童（兼容旧版）';entry.textContent='切换为家长';}
  else {status.textContent='家长已验证';entry.textContent='家长登录';}
 }
+let demoGuideOpener=null;
 function openAuthDialog(session){
  const demo=session.mode==='demo';
+ if(demo)demoGuideOpener=document.activeElement;
  $('auth-form').classList.toggle('hidden',demo);
  $('auth-demo-guide').classList.toggle('hidden',!demo);
  $('auth-overlay').classList.remove('hidden');
@@ -200,7 +202,8 @@ function applySession(session){
   $('companion-cancel').disabled=true;
   companionState('idle');companionNotice('');
  }
- for(const id of ['companion-new','companion-delete','companion-text','companion-send','companion-mode','companion-history','companion-progress-scope']){
+ $('companion-demo-entry').classList.toggle('hidden',session.mode!=='demo');
+ for(const id of ['companion-new','companion-delete','companion-text','companion-send','companion-mode','companion-lesson','companion-history','companion-progress-scope']){
   $(id).disabled=!authorizedActor;
  }
  $('companion-privacy').textContent=authorizedActor
@@ -253,7 +256,12 @@ $('auth-entry').addEventListener('click',async()=>{
   }catch(e){notify(e.message,true);}
  }
 });
-$('auth-demo-close').addEventListener('click',()=>{$('auth-overlay').classList.add('hidden');$('auth-entry').focus();});
+$('auth-demo-close').addEventListener('click',()=>{
+ $('auth-overlay').classList.add('hidden');
+ const opener=demoGuideOpener;
+ demoGuideOpener=null;
+ (opener instanceof HTMLButtonElement&&opener.getClientRects().length?opener:$('auth-entry')).focus();
+});
 document.querySelectorAll('[data-parent-auth-entry]').forEach(button=>button.addEventListener('click',()=>$('auth-entry').click()));
 $('auth-role').addEventListener('change',()=>{
  const role=$('auth-role').value;
@@ -2022,8 +2030,11 @@ async function refreshCompanionInfo(){
  const stillCurrent=()=>request===companionInfoRequest&&identity===companionActor
   &&epoch===companionIdentityEpoch&&!!authorizedActor;
  if(!authorizedActor){
-  $('companion-provider').textContent='需登录';
-  $('companion-privacy').textContent='需要本地家长/儿童身份认证；演示模式不会开启私密会话。';
+  const demo=currentAuthSession?.mode==='demo';
+  $('companion-provider').textContent=demo?'演示模式 · 互动未启用':'需登录';
+  $('companion-privacy').textContent=demo
+   ?'可在上方使用家庭地图体验模拟机器人。英语练习、互动故事和科学问答请使用本地家庭身份登录。'
+   :'请登录本地家长或儿童账号，才能开启互动会话。';
   return;
  }
  try{
