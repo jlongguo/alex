@@ -136,6 +136,7 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         '停机后，可直接备份到工作区之外。先用 `mkdir -m 700 "$HOME/alex-saved-backups"` 创建私有父目录一次，再运行：',
         '`node scripts/local-workspace.mjs backup-to "$HOME/alex-family" "$HOME/alex-saved-backups/first"`',
         '备份不是加密文件；若离开设备，请存放到自己控制的加密位置。',
+        '若复制失败而没有完成清单，该目录不能用于恢复。停机后改用新的备份名重试。',
         '无法启动时，用 `node scripts/local-workspace.mjs check "$HOME/alex-family"` 只读检查。',
         'lock-held 表示检测到进程占用，lock-review-required 表示需要人工确认；命令不会清锁。',
         '原工作区丢失时，使用仍在的备份目录（含清单和状态文件）：',
@@ -157,18 +158,23 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
       // The packaged entry point must work without Git, node_modules or build tools.
       // The synthetic test itself is copied after extraction; it stays out of the artifact.
       await mkdir(join(runDirectory,'tests'),{mode:0o700});
-      await cp(join(extracted,'tests','r91-local-workspace.test.mjs'),
-        join(runDirectory,'tests','r91-local-workspace.test.mjs'));
+      for (const testFile of ['r91-local-workspace.test.mjs','r43-offline-backup-cli.test.mjs']) {
+        await cp(join(extracted,'tests',testFile),join(runDirectory,'tests',testFile));
+      }
       runtimeBytes = await readFile(portable);
       if (runtimeBytes.length === 0 || runtimeBytes.length > maxArchive) throw Error('ACCEPTANCE_RUNTIME_ARCHIVE_SIZE');
     }
-    const result = await stage('isolated-workspace', process.execPath,
-      ['--test','--test-reporter=tap','tests/r91-local-workspace.test.mjs'], runDirectory, 65000);
-    const expectedWorkspaceTests = 9;
-    const summaryCount = key => Number(result.stdout.match(new RegExp('^# '+key+' (\\d+)$','m'))?.[1]);
-    if (summaryCount('tests') !== expectedWorkspaceTests || summaryCount('pass') !== expectedWorkspaceTests ||
-        !/^# fail 0$/m.test(result.stdout) || !/^# skipped 0$/m.test(result.stdout) ||
-        !/^# todo 0$/m.test(result.stdout)) throw Error('ACCEPTANCE_INCOMPLETE_WORKSPACE_EVIDENCE');
+    const expectedWorkspaceTests = 9, expectedBackupTests = 3;
+    async function requireAllTests(name, file, expected) {
+      const result = await stage(name, process.execPath,
+        ['--test','--test-reporter=tap','tests/'+file], runDirectory, 65000);
+      const summaryCount = key => Number(result.stdout.match(new RegExp('^# '+key+' (\\d+)$','m'))?.[1]);
+      if (summaryCount('tests') !== expected || summaryCount('pass') !== expected ||
+          !/^# fail 0$/m.test(result.stdout) || !/^# skipped 0$/m.test(result.stdout) ||
+          !/^# todo 0$/m.test(result.stdout)) throw Error('ACCEPTANCE_INCOMPLETE_WORKSPACE_EVIDENCE');
+    }
+    await requireAllTests('isolated-workspace','r91-local-workspace.test.mjs',expectedWorkspaceTests);
+    await requireAllTests('isolated-backup-cli','r43-offline-backup-cli.test.mjs',expectedBackupTests);
     let runtime;
     if (runtimeBytes) {
       try{
@@ -177,7 +183,8 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         throw Error(error.code==='EEXIST'?'ACCEPTANCE_RUNTIME_OUTPUT_EXISTS':'ACCEPTANCE_RUNTIME_OUTPUT_FAILED',{cause:error});
       }
       runtime={archiveSha256:sha256(runtimeBytes),archiveBytes:runtimeBytes.length,
-        workspaceTestsPassed:expectedWorkspaceTests,projectDependencyInstallRequiredOnTarget:false};
+        workspaceTestsPassed:expectedWorkspaceTests,backupCliTestsPassed:expectedBackupTests,
+        projectDependencyInstallRequiredOnTarget:false};
     }
     return {
       schema: 'alex.dev/offline-software-acceptance/v1',
@@ -188,8 +195,9 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         'restored-sibling-isolation', 'local-port-conflict-and-recovery', 'read-only-backup-discovery',
         'standalone-private-backup-export', 'standalone-backup-recovery-without-original-workspace',
         'restored-unassigned-course-journey-totals', 'read-only-local-crash-lock-diagnostics',
-        'default-conversation-and-progress-are-not-backed-up', 'local-launch-preflight-without-exposing-parent-password'],
-      localWorkspaceTestsPassed: expectedWorkspaceTests,
+        'default-conversation-and-progress-are-not-backed-up', 'local-launch-preflight-without-exposing-parent-password',
+        'failed-backup-is-not-verifiable-or-restorable'],
+      localWorkspaceTestsPassed: expectedWorkspaceTests, backupCliTestsPassed: expectedBackupTests,
       ...(runtime?{portableRuntime:runtime}:{}),
       runtimeEvidence: 'not-tested',
       releaseApproved: false, deploymentPerformed: false, physicalSafetyCertified: false,
