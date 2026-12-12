@@ -5,7 +5,7 @@ import {mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {verifySoftwareMvpArchive} from '../scripts/software-mvp-acceptance.mjs';
+import {acceptSoftwareMvp,verifySoftwareMvpArchive} from '../scripts/software-mvp-acceptance.mjs';
 import {buildSoftwareMvpCheckpoint} from '../scripts/software-mvp-checkpoint.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -59,4 +59,14 @@ test('rejects symlink archives and tracked symlinks before extraction', async t 
   await assert.rejects(verifySoftwareMvpArchive({...input, archive:'symlink.tar'}), {code:'ELOOP'});
   const unsafe = await setup(t, {withSymlink:true});
   await assert.rejects(verifySoftwareMvpArchive(unsafe), /UNSAFE_TRACKED_ENTRY/);
+});
+
+
+test('R100 optional portable export rejects invalid or existing destinations before building', async t => {
+  const input=await setup(t);
+  await assert.rejects(acceptSoftwareMvp({...input,runtimeArchive:'runtime.zip'}),/RUNTIME_TAR_REQUIRED/);
+  const previous=Buffer.from('keep this trial archive unchanged');
+  await writeFile(join(input.cwd,'runtime.tar'),previous);
+  await assert.rejects(acceptSoftwareMvp({...input,runtimeArchive:'runtime.tar'}),/RUNTIME_OUTPUT_EXISTS/);
+  assert.deepEqual(await readFile(join(input.cwd,'runtime.tar')),previous);
 });

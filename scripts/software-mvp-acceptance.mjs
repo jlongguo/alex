@@ -3,7 +3,7 @@
 import {execFile as execFileCallback} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {constants} from 'node:fs';
-import {mkdir, mkdtemp, open, rm, writeFile} from 'node:fs/promises';
+import {cp, lstat, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -51,7 +51,18 @@ export async function verifySoftwareMvpArchive({commit, archive, digest, cwd = p
   return canonical;
 }
 
-export async function acceptSoftwareMvp({commit, archive, digest, cwd = process.cwd()}) {
+export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive, cwd = process.cwd()}) {
+  if (runtimeArchive !== undefined && (typeof runtimeArchive !== 'string' || !runtimeArchive.endsWith('.tar'))) {
+    throw Error('ACCEPTANCE_RUNTIME_TAR_REQUIRED');
+  }
+  if (runtimeArchive !== undefined) {
+    try {
+      await lstat(resolve(cwd,runtimeArchive));
+      throw Error('ACCEPTANCE_RUNTIME_OUTPUT_EXISTS');
+    } catch(error) {
+      if(error.code!=='ENOENT')throw error;
+    }
+  }
   const canonical = await verifySoftwareMvpArchive({commit, archive, digest, cwd});
   const scratch = await mkdtemp(join(tmpdir(), 'alex-mvp-acceptance-'));
   try {
@@ -91,11 +102,71 @@ export async function acceptSoftwareMvp({commit, archive, digest, cwd = process.
     const extracted = join(scratch, 'alex');
     await stage('locked-install', 'corepack', ['pnpm','install','--frozen-lockfile','--ignore-scripts'], extracted, 120000, installEnv);
     await stage('build', 'corepack', ['pnpm','run','build'], extracted, 90000, {...env, COREPACK_ENABLE_NETWORK: '0'});
+    let runDirectory = extracted, runtimeBytes;
+    if (runtimeArchive !== undefined) {
+      const staged = join(scratch, 'alex-offline');
+      await mkdir(join(staged, 'scripts'), {recursive:true,mode:0o700});
+      for (const folder of ['dist','public']) {
+        await cp(join(extracted,folder),join(staged,folder),{recursive:true});
+      }
+      for (const name of await readdir(join(extracted,'scripts'))) {
+        if (/^[a-z0-9-]+\.mjs$/.test(name) && !name.startsWith('software-mvp-')) {
+          await cp(join(extracted,'scripts',name),join(staged,'scripts',name));
+        }
+      }
+      await writeFile(join(staged,'package.json'),JSON.stringify({
+        name:'alex-offline-review',private:true,type:'module',engines:{node:'>=22'},
+      })+'\n');
+      await writeFile(join(staged,'SOURCE_COMMIT'),commit+'\n');
+      await writeFile(join(staged,'LOCAL_WORKSPACE.md'),[
+        '# Alex 离线软件试用包',
+        '需要 Node.js 22 或更新版本。无须安装项目依赖。',
+        '在 Bash/zsh 中运行以下命令，用空的新目录和测试账号：',
+        '',
+        '```bash',
+        'node scripts/local-workspace.mjs init "$HOME/alex-family"',
+        "printf 'Alex 家长密码: '; IFS= read -r -s ALEX_PARENT_PASSWORD; printf '\\n'",
+        'export ALEX_PARENT_PASSWORD',
+        'node scripts/local-workspace.mjs start "$HOME/alex-family"',
+        'unset ALEX_PARENT_PASSWORD',
+        '```',
+        '密码至少 12 字符。打开终端显示的本机地址；已初始化的目录不要再次 init。',
+        '本包只用于本地软件评审，不是发布许可，不含真实家庭数据。',
+        '',
+      ].join('\n'));
+      const portable = join(scratch,'runtime.tar');
+      await stage('runtime-pack','tar',['-cf',portable,'alex-offline'],scratch,20000);
+      const clean = join(scratch,'runtime-check');
+      await mkdir(clean,{mode:0o700});
+      await stage('runtime-extract','tar',['-xf',portable],clean,20000);
+      runDirectory = join(clean,'alex-offline');
+      const entries = (await readdir(runDirectory)).sort().join(',');
+      if (entries !== 'LOCAL_WORKSPACE.md,SOURCE_COMMIT,dist,package.json,public,scripts') {
+        throw Error('ACCEPTANCE_UNEXPECTED_RUNTIME_LAYOUT');
+      }
+      // The packaged entry point must work without Git, node_modules or build tools.
+      // The synthetic test itself is copied after extraction; it stays out of the artifact.
+      await mkdir(join(runDirectory,'tests'),{mode:0o700});
+      await cp(join(extracted,'tests','r91-local-workspace.test.mjs'),
+        join(runDirectory,'tests','r91-local-workspace.test.mjs'));
+      runtimeBytes = await readFile(portable);
+      if (runtimeBytes.length === 0 || runtimeBytes.length > maxArchive) throw Error('ACCEPTANCE_RUNTIME_ARCHIVE_SIZE');
+    }
     const result = await stage('isolated-workspace', process.execPath,
-      ['--test','--test-reporter=tap','tests/r91-local-workspace.test.mjs'], extracted, 65000);
+      ['--test','--test-reporter=tap','tests/r91-local-workspace.test.mjs'], runDirectory, 65000);
     if (!/^# tests 5$/m.test(result.stdout) || !/^# pass 5$/m.test(result.stdout) ||
         !/^# fail 0$/m.test(result.stdout) || !/^# skipped 0$/m.test(result.stdout) ||
         !/^# todo 0$/m.test(result.stdout)) throw Error('ACCEPTANCE_INCOMPLETE_WORKSPACE_EVIDENCE');
+    let runtime;
+    if (runtimeBytes) {
+      try{
+        await writeFile(resolve(cwd,runtimeArchive),runtimeBytes,{mode:0o600,flag:'wx'});
+      }catch(error){
+        throw Error(error.code==='EEXIST'?'ACCEPTANCE_RUNTIME_OUTPUT_EXISTS':'ACCEPTANCE_RUNTIME_OUTPUT_FAILED',{cause:error});
+      }
+      runtime={archiveSha256:sha256(runtimeBytes),archiveBytes:runtimeBytes.length,
+        workspaceTestsPassed:5,projectDependencyInstallRequiredOnTarget:false};
+    }
     return {
       schema: 'alex.dev/offline-software-acceptance/v1',
       scope: 'isolated-offline-software-review-only',
@@ -104,6 +175,7 @@ export async function acceptSoftwareMvp({commit, archive, digest, cwd = process.
         'corrupt-restore-and-path-rejection', 'offline-courses-progress-and-story-recovery',
         'restored-sibling-isolation', 'local-port-conflict-and-recovery', 'read-only-backup-discovery'],
       localWorkspaceTestsPassed: 5,
+      ...(runtime?{portableRuntime:runtime}:{}),
       runtimeEvidence: 'not-tested',
       releaseApproved: false, deploymentPerformed: false, physicalSafetyCertified: false,
     };
@@ -114,11 +186,11 @@ export async function acceptSoftwareMvp({commit, archive, digest, cwd = process.
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    if (process.argv.length !== 5) {
-      throw Error('USAGE: npm run software:mvp-accept -- <full-commit> <candidate.tar> <expected-sha256>');
+    const [commit, archive, digest, flag, runtimeArchive] = process.argv.slice(2);
+    if (process.argv.length !== 5 && !(process.argv.length===7 && flag==='--runtime-tar' && runtimeArchive)) {
+      throw Error('USAGE: npm run software:mvp-accept -- <full-commit> <candidate.tar> <expected-sha256> [--runtime-tar <new.tar>]');
     }
-    const [commit, archive, digest] = process.argv.slice(2);
-    console.log(JSON.stringify(await acceptSoftwareMvp({commit, archive, digest}), null, 2));
+    console.log(JSON.stringify(await acceptSoftwareMvp({commit, archive, digest, runtimeArchive}), null, 2));
   } catch (error) {
     console.error(/^(ACCEPTANCE_|USAGE:)/.test(error.message) ? error.message : 'ACCEPTANCE_INPUT_OR_TOOL_FAILED');
     process.exitCode = 1;

@@ -56,6 +56,9 @@ test('R91 local CLI initializes, authenticates, backs up, verifies and runs a re
   assert.doesNotMatch(await readFile(join(root,'alex-workspace.json'),'utf8'),new RegExp(password));
   await assert.rejects(invoke('init',root),/ALEX_LOCAL_WORKSPACE_EXISTS/);
   live=await boot(root,{AUTH_MODE:'demo',HOST:'0.0.0.0',STATE_FILE:external,ALEX_CHAT_PROVIDER:'compatible'});
+  const home=await fetch(live.base+'/');
+  assert.equal(home.status,200);
+  assert.match(await home.text(),/id="onboarding-form"/);
   assert.equal((await fetch(live.base+'/api/profiles')).status,401);
   const login=await post(live.base,'/api/auth/login',{role:'parent',secret:password});
   assert.equal(login.status,200);
