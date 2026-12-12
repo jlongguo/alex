@@ -9,6 +9,7 @@ import {tmpdir} from 'node:os';
 import {createServer} from 'node:net';
 import {existsSync} from 'node:fs';
 import {getLoopbackJson} from './loopback-http.mjs';
+import {waitForBrowserTarget} from './browser-readiness.mjs';
 
 const project=resolve(import.meta.dirname,'..');
 const delay=ms=>new Promise(done=>setTimeout(done,ms));
@@ -116,7 +117,7 @@ async function startChrome(root){
  const child=spawn(executable,args,{
   env:chromeEnv,stdio:['ignore','ignore','pipe']
  });
- let stderr='',lastError=null,announcedPort=null,spawnError=null;
+ let stderr='',announcedPort=null,spawnError=null;
  child.once('error',error=>{spawnError=error;});
  child.stderr.setEncoding('utf8');
  child.stderr.on('data',chunk=>{
@@ -124,34 +125,33 @@ async function startChrome(root){
   const match=stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\/devtools\/browser\//);
   if(match)announcedPort=Number(match[1]);
  });
- const deadline=performance.now()+25000;
- for(let i=0;i<180;i++){
-  if(spawnError)throw spawnError;
-  if(child.exitCode!==null||child.signalCode!==null)throw Error('R54_CHROME_EXITED:'+stderr);
-  if(performance.now()>=deadline)break;
-  try{
-   if(announcedPort!==port){await delay(70);continue;}
-   const tabs=await getLoopbackJson('http://127.0.0.1:'+port+'/json/list',
-    {timeoutMs:500});
-   const target=Array.isArray(tabs)
-    ?tabs.find(tab=>tab.type==='page'&&tab.webSocketDebuggerUrl)
-    :null;
-   if(target){
-    const url=new URL(target.webSocketDebuggerUrl);
+ try{
+  const target=await waitForBrowserTarget({
+   checkProcess(){
+    if(spawnError)throw spawnError;
+    if(child.exitCode!==null||child.signalCode!==null)throw Error('R54_CHROME_EXITED:'+stderr);
+   },
+   async probe(budget){
+    if(announcedPort!==port)return null;
+    const tabs=await getLoopbackJson('http://127.0.0.1:'+port+'/json/list',
+     {timeoutMs:500,signal:AbortSignal.timeout(budget)});
+    const page=Array.isArray(tabs)?tabs.find(tab=>tab.type==='page'&&tab.webSocketDebuggerUrl):null;
+    if(!page)return null;
+    const url=new URL(page.webSocketDebuggerUrl);
     if(url.protocol!=='ws:'||url.hostname!=='127.0.0.1'||Number(url.port)!==port||!url.pathname.startsWith('/devtools/page/'))
      throw Error('R54_INVALID_DEVTOOLS_TARGET');
-    if(child.exitCode===null&&child.signalCode===null&&performance.now()<deadline)
-     return {child,target:url.href};
-   }
-  }catch(error){
-   if(!(error instanceof Error))throw error;
-   lastError=error;
-  }
-  await delay(70);
+    return url.href;
+   },
+  });
+  return {child,target};
+ }catch(error){
+  // Snapshot before cleanup so a late announcement cannot be confused with readiness.
+  const diagnostics=stderr;
+  if(child.pid)await stopProcess(child);
+  if(error.message.startsWith('R54_CHROME_DEVTOOLS_NOT_READY:'))
+   throw Error(error.message+':'+diagnostics,{cause:error});
+  throw error;
  }
- await stopProcess(child);
- throw Error('R54_CHROME_DEVTOOLS_NOT_READY:'+
-  String(lastError?.message??'cdp endpoint unavailable')+':'+stderr);
 }
 async function connectCdp(url){
  const socket=new WebSocket(url);
