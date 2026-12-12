@@ -113,6 +113,7 @@ function serverEnv(layout,port){
  // production file overrides or a browser/ROS/robot runtime from the caller.
  return {
   AUTH_MODE:'local',HOST:'127.0.0.1',PORT:String(port),ALEX_PARENT_PASSWORD:password,
+  ALEX_MANAGED_LOCAL_LAUNCHER:'1',
   ALEX_CONVERSATION_PERSIST:persistent,ALEX_CHAT_PROVIDER:'offline',
   ALEX_PLAN_PROVIDER:'rules',AGENT_PROVIDER:'rules',
   ALEX_AUDIO_PROVIDER:'disabled',ALEX_REALTIME_PROVIDER:'disabled',ALEX_SPEECH_STREAM_PROVIDER:'disabled',
@@ -128,7 +129,7 @@ async function launch(layout,port){
   const oldMask=process.umask(0o077);
   let child;
   try{child=spawn(process.execPath,[join(appDir,'scripts','server.mjs')],
-   {cwd:appDir,env,stdio:'inherit'});}
+   {cwd:appDir,env,stdio:['inherit','inherit','inherit','ipc']});}
   finally{process.umask(oldMask);}
   let stopping=false;
   const stop=()=>{

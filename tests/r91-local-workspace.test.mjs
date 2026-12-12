@@ -529,3 +529,52 @@ test('R110 local launch preflight agrees with start without exposing parent pass
   await rm(temp,{recursive:true,force:true});
  }
 });
+
+test('R113 abrupt launcher exit stops its real offline server and releases only the server lease',
+ {timeout:20000},async()=>{
+ const temp=await mkdtemp(join(tmpdir(),'alex-r113-launcher-'));
+ const root=join(temp,'family'),writer=join(root,'state','.alex-writer.lock');
+ let live,serverPid,writerRecord;
+ try{
+  await json('init',root);
+  live=await boot(root);
+  assert.equal((await fetch(live.base+'/api/health')).status,200);
+  const parent=await post(live.base,'/api/auth/login',{role:'parent',secret:password});
+  const profile=await post(live.base,'/api/profiles',
+   {nickname:'Crash test family',ageBand:'6-8',interests:[]},parent.cookie);
+  assert.equal(profile.status,200);
+  writerRecord=await readFile(writer,'utf8');
+  serverPid=JSON.parse(writerRecord).pid;
+  // Obtain and verify the exact fixture child before interrupting its parent.
+  const {stdout}=await run('ps',['-o','ppid=','-p',String(serverPid)]);
+  assert.equal(Number(stdout.trim()),live.child.pid);
+  const op=join(root,'.alex-local-operation.lock'),existing=await readFile(op,'utf8');
+  const exited=once(live.child,'exit');
+  live.child.kill('SIGKILL');
+  assert.deepEqual(await exited,[null,'SIGKILL']);
+  const deadline=Date.now()+4000;
+  while(Date.now()<deadline){
+   try{await lstat(writer);}catch(e){if(e.code==='ENOENT')break;throw e;}
+   await new Promise(resolve=>setTimeout(resolve,30));
+  }
+  await absent(writer);
+  await assert.rejects(fetch(live.base+'/api/health',{signal:AbortSignal.timeout(1000)}));
+  assert.equal(await readFile(op,'utf8'),existing);
+  const check=await json('check',root);
+  assert.equal(check.launchStatus,'lock-review-required');
+  assert.equal(check.stateWriterLockPresent,false);
+  assert.ok((await readFile(join(root,'state','profiles.json'),'utf8')).includes(profile.data.profile.id));
+ }finally{
+  // Baseline failure cleanup: signal only the orphan whose fixture lease is
+  // still present unchanged. Never signal a process simply discovered by name.
+  if(serverPid&&await readFile(writer,'utf8').catch(()=>null)===writerRecord){
+   try{process.kill(serverPid,'SIGTERM');}catch(error){if(error.code!=='ESRCH')throw error;}
+  }else if(live?.child.exitCode===null&&live?.child.signalCode===null){
+   await stop(live);
+  }
+  const stopDeadline=Date.now()+2500;
+  while(Date.now()<stopDeadline&&await lstat(writer).then(()=>true,()=>false))
+   await new Promise(resolve=>setTimeout(resolve,30));
+  await rm(temp,{recursive:true,force:true});
+ }
+});
