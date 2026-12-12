@@ -597,6 +597,42 @@ async function acceptance(){
   assert.equal(afterResume.nextCourseSessionId,preResume.nextCourseSessionId);
   assert.equal(afterResume.sessions.length,preResume.sessions.length);
   stages.push('recommended-course-restores-the-same-unfinished-session');
+  // Complete the assigned lesson; deletion must immediately remove its evidence
+  // and restore a start action, without reopening the deleted conversation.
+  for(const answer of ['For here, please.','How much is it?']){
+   await input(cdp,'companion-text',answer);
+   await evaluate(cdp,`document.getElementById('companion-form').requestSubmit();true`);
+   await eventually(cdp,`document.getElementById('companion-messages').textContent.includes(${JSON.stringify(answer)})&&
+    !document.getElementById('companion-send').disabled`,'R107_CAFE_ANSWER_COMMITTED');
+  }
+  await eventually(cdp,`${courseButton}.classList.contains('hidden')&&
+   document.getElementById('learner-journey-status').textContent.includes('文字练习记录 2 次。')`,
+   'R107_COMPLETED_GOAL_VISIBLE');
+  await evaluate(cdp,`window.confirm=()=>true;true`);
+  await click(cdp,'companion-delete');
+  await eventually(cdp,`!${courseButton}.disabled&&${courseButton}.textContent.startsWith('开始：')&&
+   document.getElementById('learner-journey-status').textContent.includes('文字练习记录 1 次。')&&
+   document.getElementById('companion-messages').children.length===0&&
+   document.getElementById('companion-notice').textContent==='当前对话已删除。'`,'R107_DELETE_REFRESHES_COUNT_AND_COURSE');
+  const afterDelete=await evaluate(cdp,readJourney);
+  assert.equal(afterDelete.nextCourseSessionId,null);
+  assert.ok(!afterDelete.sessions.some(x=>x.id===preResume.nextCourseSessionId));
+  await click(cdp,'learner-journey-start-course');
+  await eventually(cdp,`document.getElementById('companion-messages').textContent.includes('You are in a cafe')&&
+   document.activeElement.id==='companion-text'`,'R107_FRESH_START_AFTER_DELETE');
+  const newJourney=await evaluate(cdp,readJourney);
+  assert.ok(newJourney.nextCourseSessionId&&newJourney.nextCourseSessionId!==preResume.nextCourseSessionId);
+  assert.equal(newJourney.completedTextExercises,1);
+  await click(cdp,'companion-delete');
+  await eventually(cdp,`!${courseButton}.disabled&&${courseButton}.textContent.startsWith('开始：')&&
+   document.getElementById('learner-journey-status').textContent.includes('文字练习记录 1 次。')&&
+   document.getElementById('companion-notice').textContent==='当前对话已删除。'`,
+   'R107_DELETED_UNFINISHED_COURSE_IS_NOT_RESUMABLE');
+  const afterUnfinished=await evaluate(cdp,readJourney);
+  assert.equal(afterUnfinished.nextCourseSessionId,null);
+  assert.ok(!afterUnfinished.sessions.some(x=>x.id===newJourney.nextCourseSessionId));
+  stages.push('deleted-course-is-removed-from-progress-and-can-restart');
+
   stages.push('assigned-offline-lesson-launch-and-sibling-isolation');
   await parentAction(server.base,parent,'/api/learners/set-pin',{
    profileId:firstProfile.id,pin:'738291'

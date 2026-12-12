@@ -2499,14 +2499,26 @@ $('companion-stop-speaking').addEventListener('click',()=>stopCompanionSpeech())
 $('companion-delete').addEventListener('click',async()=>{
  if(!authorizedActor||!companionSessionId||companionBusy)return;
  if(!window.confirm('删除当前对话记录及其关联的文字练习记录？'))return;
+ const identity=companionActor,epoch=companionIdentityEpoch,id=companionSessionId;
+ const stillCurrent=()=>identity===companionActor&&epoch===companionIdentityEpoch&&!!authorizedActor;
  companionBusy=true;
  try{
-  await api('/api/companion/delete',{id:companionSessionId});
+  await api('/api/companion/delete',{id});
+  if(!stillCurrent())return;
   companionSessionId=null;$('companion-messages').replaceChildren();
   stopCompanionSpeech();
-  await refreshCompanionInfo();companionState('idle');
+  if(authorizedActor==='child'&&identity?.startsWith('learner:')){
+   // Invalidate any in-flight pre-deletion journey reply before refetching.
+   learnerResume.forget();
+   renderJourneyCourse();
+   $('learner-journey-resume').disabled=true;
+   $('learner-journey-status').textContent='正在更新学习旅程…';
+   await Promise.all([refreshCompanionInfo(),refreshLearnerJourney()]);
+  }else await refreshCompanionInfo();
+  if(!stillCurrent())return;
+  companionState('idle');
   companionNotice('当前对话已删除。');
- }catch(err){companionNotice(err.message,true);}
+ }catch(err){if(stillCurrent())companionNotice(err.message,true);}
  finally{companionBusy=false;}
 });
 $('companion-cloud-record').disabled=true;
