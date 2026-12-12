@@ -69,3 +69,20 @@ test('R104 未布置课程也必须提供有效且有界的练习计数',()=>{
    progress:{byCourse:{a:2,b:value}}}),/INVALID_LEARNER_JOURNEY/);
  }
 });
+
+test('R106 推荐恢复指向最新尚未完成的同一课程，不指向更晚的其他课程',()=>{
+ const data={...base(),
+  plans:[{profileId:A,courseId:'english.a1.cafe',status:'active',targetCompletions:2}],
+  progress:{byCourse:{'english.a1.cafe':1}},
+  sessions:[
+   {id:'other',mode:'story',updatedAt:'2026-01-04',turns:2,unfinishedCourseId:'story.garden.lantern'},
+   {id:'finished',mode:'english',updatedAt:'2026-01-03',turns:3},
+   {id:'continue',mode:'english',updatedAt:'2026-01-02',turns:1,unfinishedCourseId:'english.a1.cafe'}]};
+ const r=projectLearnerJourney(data);
+ assert.equal(r.recentSessionId,'other');
+ assert.equal(r.nextCourseId,'english.a1.cafe');
+ assert.equal(r.nextCourseSessionId,'continue');
+ assert.ok(!r.sessions.some(s=>Object.hasOwn(s,'unfinishedCourseId')));
+ assert.equal(projectLearnerJourney({...data,sessions:data.sessions.slice(0,2)}).nextCourseSessionId,null);
+ assert.equal(projectLearnerJourney({...data,progress:{byCourse:{'english.a1.cafe':2}}}).nextCourseSessionId,null);
+});

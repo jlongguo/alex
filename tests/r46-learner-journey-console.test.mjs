@@ -25,7 +25,7 @@ test('R46 旅程 API 只接受受认证独立学习者或明确选择档案的�
  const code=server.slice(at,at+1800);
  for(const fragment of ["auth.mode!=='local'","principalFor(req)",
   "principal!=='parent'&&requested!==null","principal==='child'",
-  "profiles.list().some(","conversations.list(owner)","learningPlans.list(principal,",
+  "profiles.list().some(","conversations.list(owner,{includeCourseResume:true})","learningPlans.list(principal,",
   "conversations.progress("])assert.ok(code.includes(fragment),fragment);
  assert.ok(!code.includes('gateway.dispatch('));
 });

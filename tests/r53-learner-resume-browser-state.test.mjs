@@ -119,3 +119,14 @@ test('R105 想开始的课程不会从上一位孩子或失效旅程保留下来
  s.forget();
  assert.equal(s.recommendedCourse(B,s.token()),null);
 });
+
+test('R106 推荐恢复目标必须属于本人此次返回的会话列表',()=>{
+ const s=state(); const token=s.switchOwner(A);
+ const report={...journey(A,['own_session']),nextCourseId:'english.a1.cafe'};
+ assert.equal(s.acceptJourney(A,token,{...report,nextCourseSessionId:'other_id'}),false);
+ assert.equal(s.acceptJourney(A,token,{...report,nextCourseSessionId:'own_session'}),true);
+ assert.equal(s.recommendedSession(A,token),'own_session');
+ const next=s.switchOwner(B);
+ assert.equal(s.recommendedSession(B,next),null);
+ assert.equal(s.recommendedSession(A,token),null);
+});

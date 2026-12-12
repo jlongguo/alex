@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {JsonStateStore} from './state-store.mjs';
 import {COMPANION_MODES,opening,offlineReply} from './companion-dialogue.mjs';
-import {resolveCourse,exerciseReply,hasScriptedExercise} from './skill-curriculum.mjs';
+import {resolveCourse,exerciseReply,hasScriptedExercise,courseById} from './skill-curriculum.mjs';
 
 const copy = value => structuredClone(value);
 const roleOf = principal => {
@@ -166,12 +166,19 @@ export class CompanionConversations {
     if(!session||ownedKey(session)!==principal)throw new Error('UNKNOWN_CONVERSATION');
     return session;
   }
-  list(principal) {
+  list(principal,{includeCourseResume=false}={}) {
     roleOf(principal);
     return [...this.#sessions.values()].filter(s=>ownedKey(s)===principal)
       .sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))
-      .map(s=>({id:s.id,mode:s.mode,createdAt:s.createdAt,
-                 updatedAt:s.updatedAt,turns:s.messages.filter(m=>m.role==='user').length}));
+      .map(s=>{
+        const row={id:s.id,mode:s.mode,createdAt:s.createdAt,
+                   updatedAt:s.updatedAt,turns:s.messages.filter(m=>m.role==='user').length};
+        const course=includeCourseResume&&courseById(s.lessonId);
+        if(course&&course.mode===s.mode&&course.version===s.lessonVersion
+          &&Number.isSafeInteger(s.step)&&s.step>=0&&s.step<course.targetStep)
+          row.unfinishedCourseId=course.id;
+        return row;
+      });
   }
   get(principal,id) {return copy(this.#owned(principal,id));}
   async open(principal,mode,{lessonId}={}) {

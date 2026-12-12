@@ -1054,7 +1054,7 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
     }
     const owner=principal==='parent'?'learner:'+requested:principal;
     const report=projectLearnerJourney({
-      principal:owner,sessions:conversations.list(owner),
+      principal:owner,sessions:conversations.list(owner,{includeCourseResume:true}),
       plans:learningPlans.list(principal,owner.slice('learner:'.length)),
       progress:conversations.progress(principal==='parent'?'parent':principal,owner)
     });

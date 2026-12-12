@@ -28,15 +28,20 @@ export function projectLearnerJourney({principal,sessions,plans,progress}={}){
   if(!s||typeof s.id!=='string'||typeof s.mode!=='string'||
    typeof s.updatedAt!=='string'||!Number.isSafeInteger(s.turns)||
    s.turns<0)throw Error('INVALID_LEARNER_JOURNEY');
-  return {id:s.id,mode:s.mode,updatedAt:s.updatedAt,turns:s.turns};
+  return {id:s.id,mode:s.mode,updatedAt:s.updatedAt,turns:s.turns,
+   unfinishedCourseId:typeof s.unfinishedCourseId==='string'?s.unfinishedCourseId:null};
  });
  ownSessions.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
  const active=ownPlans.filter(p=>p.status==='active'&&!p.goalReached);
+ const nextCourseId=active[0]?.courseId??null;
+ const recent=ownSessions.slice(0,16);
+ const nextCourseSessionId=nextCourseId
+  ?recent.find(s=>s.unfinishedCourseId===nextCourseId)?.id??null:null;
  return structuredClone({
   schemaVersion:'alex.dev/learner-journey/v1',principal,
-  sessions:ownSessions.slice(0,16),plans:ownPlans,
-  recentSessionId:ownSessions[0]?.id??null,
-  nextCourseId:active[0]?.courseId??null,
+  sessions:recent.map(({unfinishedCourseId,...s})=>s),plans:ownPlans,
+  recentSessionId:recent[0]?.id??null,
+  nextCourseId,nextCourseSessionId,
   completedTextExercises,
   textOnly:true,deviceControlAllowed:false,
   audioEvidenceVerified:false,physicalMovementVerified:false,
