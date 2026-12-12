@@ -620,6 +620,49 @@ async function acceptance(){
   assert.equal(afterResume.nextCourseSessionId,preResume.nextCourseSessionId);
   assert.equal(afterResume.sessions.length,preResume.sessions.length);
   stages.push('recommended-course-restores-the-same-unfinished-session');
+
+  const scienceSession=afterResume.sessions.find(s=>s.mode==='quiz')?.id;
+  assert.ok(scienceSession,'R122 science and cafe sessions are both available');
+  await input(cdp,'companion-history',scienceSession);
+  await eventually(cdp,`companionSessionId===${JSON.stringify(scienceSession)}&&
+   document.getElementById('companion-mode').value==='quiz'`,'R122_SCIENCE_HISTORY_VISIBLE');
+  // Delay a genuine session read after the server has authorized it, so
+  // the older response can arrive after the user's next history choice.
+  await evaluate(cdp,`(()=>{
+   const fetchNow=window.fetch;
+   const delayedPath='/api/companion/session?id='+encodeURIComponent(${JSON.stringify(preResume.nextCourseSessionId)});
+   window.fetch=async (path,options)=>{
+    if(path!==delayedPath)return fetchNow(path,options);
+    window.fetch=fetchNow;
+    const response=await fetchNow(path,options);
+    if(!response.ok)throw Error('R122_HISTORY_FIXTURE_FAILED');
+    const previous=await response.text();
+    await new Promise(resolve=>{window.releaseEarlierHistoryChoice=resolve;});
+    return new Response(previous,{status:response.status,headers:response.headers});
+   };
+   return true;
+  })()`);
+  await input(cdp,'companion-history',preResume.nextCourseSessionId);
+  await eventually(cdp,`typeof window.releaseEarlierHistoryChoice==='function'`,'R122_EARLIER_HISTORY_HELD');
+  // Clear first so the second click must actually restore and render science.
+  await input(cdp,'companion-history','');
+  await input(cdp,'companion-history',scienceSession);
+  await eventually(cdp,`companionSessionId===${JSON.stringify(scienceSession)}&&
+   document.getElementById('companion-messages').children.length>0`,'R122_LAST_HISTORY_READY');
+  await evaluate(cdp,`new Promise(resolve=>{
+   window.releaseEarlierHistoryChoice();delete window.releaseEarlierHistoryChoice;
+   requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)));
+  })`);
+  assert.equal(await evaluate(cdp,`companionSessionId===${JSON.stringify(scienceSession)}&&
+   document.getElementById('companion-history').value===${JSON.stringify(scienceSession)}&&
+   document.getElementById('companion-mode').value==='quiz'`),true,
+   'R122 latest history selection must match the active conversation');
+  stages.push('slower-history-selection-cannot-overwrite-latest-conversation');
+  await input(cdp,'companion-history',preResume.nextCourseSessionId);
+  await eventually(cdp,`companionSessionId===${JSON.stringify(preResume.nextCourseSessionId)}&&
+   document.getElementById('companion-messages').textContent.includes('I’d like some tea, please.')`,
+   'R122_CAFE_HISTORY_RESELECTED');
+
   // Complete the assigned lesson; deletion must immediately remove its evidence
   // and restore a start action, without reopening the deleted conversation.
   // Capture the actual pre-completion report, then deliver it after the newer

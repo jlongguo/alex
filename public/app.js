@@ -2102,14 +2102,16 @@ async function refreshCompanionInfo(){
   if(stillCurrent())await refreshCompanionProgress();
  }catch(err){if(stillCurrent())companionNotice(err.message,true);}
 }
-async function restoreCompanion(id) {
+async function restoreCompanion(id,canApply=()=>true) {
  const identity=companionActor,epoch=companionIdentityEpoch;
  const res=await fetch('/api/companion/session?id='+encodeURIComponent(id),{cache:'no-store'});
+ if(!canApply())return null;
  if(identity!==companionActor||epoch!==companionIdentityEpoch||!authorizedActor)
   throw new Error('SESSION_IDENTITY_CHANGED');
  if(!res.ok)throw new Error(res.status===401||res.status===403
   ?'会话权限已失效，请重新登录':'无法读取当前身份的历史会话');
  const session=(await res.json()).session;
+ if(!canApply())return null;
  // 响应可能在切换儿童期间返回；只允许仍然同一身份的结果更新页面。
  if(identity!==companionActor||epoch!==companionIdentityEpoch||!authorizedActor)
   throw new Error('SESSION_IDENTITY_CHANGED');
@@ -2209,12 +2211,24 @@ async function resumeOwnLearnerSession(id){
 $('learner-journey-resume').addEventListener('click',()=>{
  void resumeOwnLearnerSession(learnerResume.latest(companionActor,learnerResume.token()));
 });
+let companionHistoryChoice=0;
 $('companion-history').addEventListener('change',async()=>{
- if(!authorizedActor||companionBusy)return;
- const id=$('companion-history').value;
+ const history=$('companion-history');
+ if(!authorizedActor||companionBusy){history.value=companionSessionId??'';return;}
+ const id=history.value,choice=++companionHistoryChoice,epoch=companionIdentityEpoch;
+ const previousSession=companionSessionId;
+ const currentChoice=()=>choice===companionHistoryChoice&&epoch===companionIdentityEpoch&&
+  history.value===id&&!!authorizedActor&&!companionBusy;
+ const canApply=()=>currentChoice()&&companionSessionId===previousSession;
  if(!id){companionSessionId=null;$('companion-messages').replaceChildren();return;}
- try{await restoreCompanion(id);companionNotice('已恢复历史会话，继续输入即可对话。');}
- catch(err){companionSessionId=null;companionNotice(err.message,true);}
+ try{
+  if(await restoreCompanion(id,canApply)&&currentChoice())
+   companionNotice('已恢复历史会话，继续输入即可对话。');
+ }catch(err){
+  if(!canApply())return;
+  history.value=previousSession??'';
+  companionNotice(err.message,true);
+ }
 });
 $('companion-new').addEventListener('click',async()=>{
  if(!authorizedActor||companionBusy)return;
