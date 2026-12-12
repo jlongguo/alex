@@ -1,7 +1,7 @@
 // R43 离线状态备份：敏感数据仅保留在本地，默认不提供 HTTP 下载或数据覆盖。
 // 运行条件：Alex 进程已退出、写者锁不存在；只处理状态目录顶层常规文件。
 import {createHash,randomUUID} from 'node:crypto';
-import {mkdir,readdir,lstat,readFile,open} from 'node:fs/promises';
+import {mkdir,readdir,lstat,readFile,open,rename} from 'node:fs/promises';
 import {dirname,join,resolve,sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
@@ -89,11 +89,15 @@ export async function createOfflineBackup({sourceDir,destinationDir}={}){
  const manifest={schemaVersion:'alex.dev/offline-backup/v1',snapshotId:randomUUID(),files};
  try{
   for(const item of files)await writeNew(join(destination,item.name),data.get(item.name));
-  await writeNew(join(destination,'backup-manifest.json'),Buffer.from(JSON.stringify(manifest)+'\n'));
   // 采集后再次核对源文件哈希，尽量检测绕过锁的并发改动。
   const after=await inventory(source);
   if(!same(files.map(f=>f.name+':'+f.sha256),
    after.files.map(f=>f.name+':'+f.sha256)))fail('ALEX_BACKUP_SOURCE_CHANGED');
+  // The manifest commits the snapshot. Readers must never see it before the
+  // source recheck passes or while the manifest is only partially written.
+  const pending=join(destination,'.backup-manifest.pending');
+  await writeNew(pending,Buffer.from(JSON.stringify(manifest)+'\n'));
+  await rename(pending,join(destination,'backup-manifest.json'));
  }catch(error){
   // 故障时保留目录供人工分析；禁止静默删除或覆盖。
   throw error;
@@ -107,7 +111,10 @@ export async function verifyOfflineBackup({directory}={}){
  const root=resolve(directory);
  await ensureDirectory(root);
  const manifestPath=join(root,'backup-manifest.json');
- const manifestInfo=await lstat(manifestPath);
+ const manifestInfo=await lstat(manifestPath).catch(error=>{
+  if(error?.code==='ENOENT')fail('ALEX_BACKUP_INCOMPLETE');
+  throw error;
+ });
  if(!manifestInfo.isFile()||manifestInfo.isSymbolicLink()||
   manifestInfo.size>128*1024)fail('ALEX_BACKUP_INVALID_MANIFEST');
  let manifest;

@@ -38,3 +38,45 @@ test('R43 CLI 无效参数失败退出且不抛出未处理堆栈',()=>{
  assert.match(r.stderr,/ALEX_BACKUP_USAGE/);
  assert.equal(r.stdout,'');
 });
+
+test('R111 failed copy never verifies or restores as a completed backup',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'alex-r111-snapshot-'));
+ try{
+  const source=join(root,'source'),backup=join(root,'backup'),staging=join(root,'staging');
+  const state=join(source,'state.json'),hook=join(root,'inject-source-change.mjs');
+  const before='{"fixture":"source-at-start"}',after='{"fixture":"source-was-modified"}';
+  await mkdir(source);await mkdir(staging);
+  await writeFile(state,before);
+  // In a separate CLI process, modify only the synthetic file just before the
+  // second read. This deterministically simulates an external writer mid-copy.
+  await writeFile(hook,`
+    import {createRequire,syncBuiltinESMExports} from 'node:module';
+    const fs=createRequire(import.meta.url)('node:fs/promises');
+    const read=fs.readFile;
+    let reads=0;
+    fs.readFile=async (path,...args)=>{
+     if(path===${JSON.stringify(state)}&&++reads===2)
+      await fs.writeFile(path,${JSON.stringify(after)});
+     return read(path,...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const create=spawnSync(process.execPath,['--import',hook,script,'create',source,backup],
+   {encoding:'utf8',timeout:10000});
+  assert.equal(create.status,1,create.stderr);
+  assert.match(create.stderr,/ALEX_BACKUP_SOURCE_CHANGED/);
+  assert.equal(await readFile(state,'utf8'),after);
+  assert.equal(await readFile(join(backup,'state.json'),'utf8'),before);
+  for(const args of [['verify',backup],['restore-stage',backup,staging]]){
+   const rejected=run(...args);
+   assert.equal(rejected.status,1,`${args[0]} accepted a failed snapshot`);
+   assert.match(rejected.stderr,/ALEX_BACKUP_INCOMPLETE/);
+  }
+  await assert.rejects(readFile(join(backup,'backup-manifest.json')),{code:'ENOENT'});
+  await assert.rejects(readFile(join(staging,'state.json')),{code:'ENOENT'});
+  const retry=join(root,'clean-retry');
+  assert.equal(run('create',source,retry).status,0);
+  assert.equal(run('restore-stage',retry,staging).status,0);
+  assert.equal(await readFile(join(staging,'state.json'),'utf8'),after);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
