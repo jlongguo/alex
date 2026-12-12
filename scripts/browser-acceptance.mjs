@@ -207,14 +207,26 @@ async function eventually(cdp,expression,label,ms=14000){
  throw Error('R54_BROWSER_CONDITION_'+label+':'+String(last?.message??'not satisfied'));
 }
 async function click(cdp,id){
- const bounds=await evaluate(cdp,`(()=>{
+ // Async UI panels can grow between scrolling and the CDP mouse gesture.
+ // Wait for a stable, hittable point before dispatching a single click.
+ const bounds=await eventually(cdp,`(async()=>{
   const item=document.getElementById(${JSON.stringify(id)});
   if(!item||item.disabled)return null;
-  item.scrollIntoView({block:'center'});
-  const box=item.getBoundingClientRect();
-  return {x:box.x+box.width/2,y:box.y+box.height/2};
- })()`);
- assert.ok(bounds,'无法点击或按钮不可用：'+id);
+  item.scrollIntoView({block:'center',behavior:'instant'});
+  function point(){
+   if(!item.isConnected||item.disabled)return null;
+   const box=item.getBoundingClientRect();
+   if(!box.width||!box.height)return null;
+   const x=Math.floor(box.x+box.width/2),y=Math.floor(box.y+box.height/2);
+   const hit=document.elementFromPoint(x,y);
+   if(!hit||!item.contains(hit))return null;
+   return {x,y};
+  }
+  const first=point();
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  const last=point();
+  return first&&last&&first.x===last.x&&first.y===last.y?last:null;
+ })()`,'CLICK_TARGET_'+id,2500);
  await cdp.send('Input.dispatchMouseEvent',{type:'mousePressed',
   x:bounds.x,y:bounds.y,button:'left',clickCount:1});
  await cdp.send('Input.dispatchMouseEvent',{type:'mouseReleased',
@@ -482,9 +494,41 @@ async function acceptance(){
   await click(cdp,'logout');
   await browserLogin(cdp,'learner','647219',learnerCode);
   await eventually(cdp,`!document.getElementById('learner-journey-resume').disabled`,'RETURN_TO_FIRST_CHILD');
+  // Recreate a late progress-panel resize after the target has been measured.
+  // The acceptance still uses a trusted Chromium pointer gesture (no DOM click).
+  await evaluate(cdp,`(()=>{
+   const progress=document.getElementById('companion-course-progress');
+   const button=document.getElementById('learner-journey-resume');
+   const originals=[document.documentElement.style.overflowAnchor,progress.style.minHeight];
+   const measure=button.getBoundingClientRect;
+   window.alexLayoutShiftFixture={shifted:false,receivedTrustedClick:false,restore(){
+    document.documentElement.style.overflowAnchor=originals[0];
+    progress.style.minHeight=originals[1];
+   }};
+   button.addEventListener('click',event=>{
+    window.alexLayoutShiftFixture.receivedTrustedClick=event.isTrusted;
+   },{once:true});
+   button.getBoundingClientRect=function(){
+    const box=measure.call(this);
+    delete button.getBoundingClientRect;
+    queueMicrotask(()=>{
+     document.documentElement.style.overflowAnchor='none';
+     progress.style.minHeight=(progress.offsetHeight+280)+'px';
+     window.alexLayoutShiftFixture.shifted=true;
+    });
+    return box;
+   };
+   return true;
+  })()`);
   await click(cdp,'learner-journey-resume');
   await eventually(cdp,`document.getElementById('companion-messages').textContent.includes('Hello Alex, I am studying')`,
    'FIRST_CHILD_RESTORED_AFTER_SWITCH');
+  assert.equal(await evaluate(cdp,`(()=>{
+   const fixture=window.alexLayoutShiftFixture;
+   fixture.restore();
+   return fixture.shifted&&fixture.receivedTrustedClick;
+  })()`),true,'R102 恢复按钮必须在布局移动后收到真实点击');
+  stages.push('resume-after-progress-layout-shift');
   stages.push('switch-back-and-resume-ui');
 
   for(const [mode,lessonId,opening] of [
