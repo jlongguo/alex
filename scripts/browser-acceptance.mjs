@@ -361,7 +361,7 @@ async function voiceHandoffJourney(cdp){
 
 async function acceptance(){
  const root=await mkdtemp(join(tmpdir(),'alex-r54-browser-'));
- let server=null,chrome=null,cdp=null,virtualDevice=null,primaryError=null;
+ let server=null,chrome=null,cdp=null,otherTab=null,virtualDevice=null,primaryError=null;
  const stages=[];
  try{
   await mkdir(join(root,'alex-state'));
@@ -698,6 +698,36 @@ async function acceptance(){
   assert.equal(await evaluate(cdp,`document.getElementById('companion-messages').children.length===0&&
    !document.getElementById('companion-send').disabled&&document.getElementById('companion-cancel').disabled`),true);
   stages.push('pin-revocation-browser-clears-ui','revoked-draft-and-delayed-text-reply-stay-private');
+  // Two actual tabs share Chrome's cookie jar. Stall the old tab's ordinary
+  // state poll, so switching users cannot depend on observing a brief 401
+  // between logout and the next successful login.
+  const {targetId}=await cdp.send('Target.createTarget',{url:server.base,background:true});
+  assert.match(targetId,/^[a-z0-9]+$/i);
+  const otherTarget=new URL(chrome.target);
+  otherTarget.pathname='/devtools/page/'+targetId;
+  otherTab=await connectCdp(otherTarget.href);
+  await otherTab.send('Runtime.enable');
+  await eventually(otherTab,`document.getElementById('auth-session-status')?.textContent==='独立学习者已登录'`,
+   'R119_SECOND_TAB_SHARES_SESSION');
+  await evaluate(cdp,`(()=>{
+   const fetchNow=window.fetch;
+   window.fetch=(path,options)=>path==='/api/state'?new Promise(()=>{}):fetchNow(path,options);
+   return true;
+  })()`);
+  await click(otherTab,'logout');
+  await browserLogin(otherTab,'learner','738291',learnerCode);
+  await eventually(cdp,`document.getElementById('auth-session-status')?.textContent==='独立学习者已登录'&&
+   document.getElementById('companion-text').value===''&&!document.getElementById('companion-send').disabled`,
+   'R119_OTHER_TAB_DISCARDS_PREVIOUS_DRAFT');
+  const sessionAfterTabSwitch=await evaluate(cdp,`fetch('/api/auth/session').then(response=>response.json())`);
+  assert.equal(sessionAfterTabSwitch.learnerId,firstProfile.id);
+  await input(cdp,'companion-text','Synthetic draft in the now-current learner tab');
+  await click(otherTab,'logout');
+  await eventually(cdp,`!document.getElementById('auth-overlay')?.classList.contains('hidden')&&
+   document.getElementById('companion-text').value===''&&document.getElementById('companion-send').disabled`,
+   'R119_LOGOUT_CLEARS_BOTH_TABS');
+  stages.push('shared-browser-tabs-switch-learner-and-logout-together');
+
   return {status:'passed',stages,browser:'chromium-cdp',
    testsBrowserRendered:true,cloudAudioTested:false,rosRuntimeTested:false,
    syntheticSpeechRecognition:true,syntheticSpeechSynthesis:true,virtualDeviceActionsTested:true,realFamilyDataUsed:false};
@@ -706,6 +736,7 @@ async function acceptance(){
   throw error;
  }finally{
   const cleanupErrors=[];
+  otherTab?.close();
   cdp?.close();
   for(const child of [chrome?.child,virtualDevice,server?.child]){
    try{await stopProcess(child);}

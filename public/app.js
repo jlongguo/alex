@@ -112,6 +112,23 @@ function launchConsole(){
 window.addEventListener('hashchange',()=>refreshCurrentView(true));
 window.addEventListener('pagehide',stopConsole);
 let currentAuthSession=null;
+// Authentication cookies are shared across same-origin tabs. Notify them
+// only after a committed login/logout; never put identity or draft data on
+// the channel. Reload instead of retaining any previous console state.
+const authChanges=typeof BroadcastChannel==='function'?new BroadcastChannel('alex-local-auth-change'):null;
+authChanges?.addEventListener('message',event=>{
+ if(event.data!=='session-changed')return;
+ document.body.inert=true;
+ stopConsole();
+ location.reload();
+});
+function notifyOtherAuthTabs(){authChanges?.postMessage('session-changed');}
+async function logoutLocal(){
+ const response=await fetch('/api/auth/logout',{method:'POST'});
+ if(!response.ok)throw new Error('退出家庭会话失败');
+ notifyOtherAuthTabs();
+ location.reload();
+}
 function stopConsole(){
  if(refreshTimer!==null){clearInterval(refreshTimer);refreshTimer=null;}
  eventStream?.close();eventStream=null;
@@ -232,9 +249,7 @@ $('auth-entry').addEventListener('click',async()=>{
  if(session.actor==='child'){
   if(!window.confirm('将退出儿童会话并切换到家长登录，是否继续？'))return;
   try{
-   const r=await fetch('/api/auth/logout',{method:'POST'});
-   if(!r.ok)throw new Error('退出儿童会话失败');
-   location.reload();
+   await logoutLocal();
   }catch(e){notify(e.message,true);}
  }
 });
@@ -259,12 +274,12 @@ $('auth-form').addEventListener('submit',async e=>{
     if(!response.ok)throw new Error(result.error||'登录失败');
     $('auth-secret').value='';
     $('auth-code').value='';
+    notifyOtherAuthTabs();
     await initAuth();
   }catch(err){$('auth-error').textContent=err.message;}
 });
 $('logout').addEventListener('click',async()=>{
-  await fetch('/api/auth/logout',{method:'POST'});
-  location.reload();
+  try{await logoutLocal();}catch(e){notify(e.message,true);}
 });
 // v0.5 local-only virtual device dispatch. Device tokens are NEVER exposed to this console.
 let lastGatewayPoll=0,gatewayBusy=false,authorizedActor=null;
