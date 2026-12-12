@@ -243,3 +243,42 @@ test('R96 local CLI recovers from an occupied port and starts with a system-sele
   await rm(temp,{recursive:true,force:true});
  }
 });
+
+test('R98 local CLI discovers backup names without reading or certifying their contents',
+ {timeout:15000},async()=>{
+ const temp=await mkdtemp(join(tmpdir(),'alex-r98-'));
+ const root=join(temp,'family'),backups=join(root,'backups');
+ try{
+  await json('init',root);
+  assert.deepEqual((await json('backups',root)).backups,[]);
+  await writeFile(join(root,'state','fixture.json'),'{"fixture":"never-echo-this"}',{mode:0o600});
+  const snapshot=await json('backup',root,'ready');
+  await mkdir(join(backups,'unfinished'),{mode:0o700});
+  await mkdir(join(backups,'unavailable'),{mode:0o700});
+  await mkdir(join(backups,'unavailable','backup-manifest.json'),{mode:0o700});
+  await mkdir(join(backups,'not-private'),{mode:0o755});
+  await chmod(join(backups,'not-private'),0o755);
+  await symlink(join(backups,'ready'),join(backups,'alias'));
+  await writeFile(join(backups,'scratch.txt'),'unrelated');
+  const before=await readdir(backups);
+  const listed=await invoke('backups',root);
+  const result=JSON.parse(listed.stdout);
+  assert.equal(result.readOnly,true);
+  assert.equal(result.integrityVerified,false);
+  assert.equal(result.ignoredEntries,3);
+  assert.deepEqual(result.backups.map(({name,status})=>[name,status]),[
+   ['ready','manifest-present'],['unavailable','manifest-unavailable'],['unfinished','manifest-missing'],
+  ]);
+  assert.ok(Number.isFinite(Date.parse(result.backups[0].manifestModifiedAt)));
+  assert.equal(result.backups[1].manifestModifiedAt,null);
+  assert.equal(result.backups[2].manifestModifiedAt,null);
+  assert.doesNotMatch(listed.stdout,/never-echo-this|fixture\.json|snapshotId|sha256/);
+  assert.deepEqual(await readdir(backups),before);
+  assert.equal((await json('verify',root,'ready')).snapshotId,snapshot.snapshotId);
+  await writeFile(join(backups,'ready','fixture.json'),'changed');
+  assert.equal((await json('backups',root)).backups[0].status,'manifest-present');
+  await assert.rejects(invoke('verify',root,'ready'),/ALEX_BACKUP_FILE_MISMATCH/);
+ }finally{
+  await rm(temp,{recursive:true,force:true});
+ }
+});
