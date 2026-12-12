@@ -1633,6 +1633,7 @@ const server=http.createServer(asyncWrap(async(req,res)=>{
 }));
 server.on('error',async err=>{
  console.error('ALEX_SERVER_LISTEN_FAILURE',err.message);
+ if(err.code==='EADDRINUSE')console.error('ALEX_SERVER_PORT_IN_USE: choose another port, or let Alex select one for a local workspace.');
  try{await writerLease.release();}catch(releaseError){console.error(releaseError.message);}
  // 监听失败后已有后台计时器仍可能运行，仅设置退出码无法终止进程。
  process.exit(1);
