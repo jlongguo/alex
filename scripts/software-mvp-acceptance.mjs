@@ -131,6 +131,8 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         'unset ALEX_PARENT_PASSWORD',
         '```',
         '密码至少 12 字符。打开终端显示的本机地址；已初始化的目录不要再次 init。',
+        '默认不保存聊天和课程完成记录；停机或重启后会消失，也不会进入备份。儿童档案和 PIN 仍保存在工作区。',
+        '如家长明确选择连同对话原文保存学习进度，可在 start 时设置 ALEX_CONVERSATION_PERSIST=1。',
         '停机后，可直接备份到工作区之外。先用 `mkdir -m 700 "$HOME/alex-saved-backups"` 创建私有父目录一次，再运行：',
         '`node scripts/local-workspace.mjs backup-to "$HOME/alex-family" "$HOME/alex-saved-backups/first"`',
         '备份不是加密文件；若离开设备，请存放到自己控制的加密位置。',
@@ -162,7 +164,7 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
     }
     const result = await stage('isolated-workspace', process.execPath,
       ['--test','--test-reporter=tap','tests/r91-local-workspace.test.mjs'], runDirectory, 65000);
-    if (!/^# tests 7$/m.test(result.stdout) || !/^# pass 7$/m.test(result.stdout) ||
+    if (!/^# tests 8$/m.test(result.stdout) || !/^# pass 8$/m.test(result.stdout) ||
         !/^# fail 0$/m.test(result.stdout) || !/^# skipped 0$/m.test(result.stdout) ||
         !/^# todo 0$/m.test(result.stdout)) throw Error('ACCEPTANCE_INCOMPLETE_WORKSPACE_EVIDENCE');
     let runtime;
@@ -173,7 +175,7 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         throw Error(error.code==='EEXIST'?'ACCEPTANCE_RUNTIME_OUTPUT_EXISTS':'ACCEPTANCE_RUNTIME_OUTPUT_FAILED',{cause:error});
       }
       runtime={archiveSha256:sha256(runtimeBytes),archiveBytes:runtimeBytes.length,
-        workspaceTestsPassed:7,projectDependencyInstallRequiredOnTarget:false};
+        workspaceTestsPassed:8,projectDependencyInstallRequiredOnTarget:false};
     }
     return {
       schema: 'alex.dev/offline-software-acceptance/v1',
@@ -183,8 +185,9 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         'corrupt-restore-and-path-rejection', 'offline-courses-progress-and-story-recovery',
         'restored-sibling-isolation', 'local-port-conflict-and-recovery', 'read-only-backup-discovery',
         'standalone-private-backup-export', 'standalone-backup-recovery-without-original-workspace',
-        'restored-unassigned-course-journey-totals', 'read-only-local-crash-lock-diagnostics'],
-      localWorkspaceTestsPassed: 7,
+        'restored-unassigned-course-journey-totals', 'read-only-local-crash-lock-diagnostics',
+        'default-conversation-and-progress-are-not-backed-up'],
+      localWorkspaceTestsPassed: 8,
       ...(runtime?{portableRuntime:runtime}:{}),
       runtimeEvidence: 'not-tested',
       releaseApproved: false, deploymentPerformed: false, physicalSafetyCertified: false,

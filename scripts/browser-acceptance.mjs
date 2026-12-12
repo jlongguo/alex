@@ -468,6 +468,8 @@ async function acceptance(){
   assert.equal(await evaluate(cdp,`document.getElementById('family-first-run-entry').classList.contains('hidden')`),true);
   stages.push('learner-browser-login');
   await evaluate(cdp,`location.hash='#overview';true`);
+  await eventually(cdp,`document.getElementById('companion-privacy').textContent.includes(
+   '对话原文和已完成的文字练习记录保存在本机工作区')`,'R109_PERSISTENCE_SCOPE_VISIBLE');
   await eventually(cdp,`!document.getElementById('companion-new').disabled`,'COMPANION_READY');
   await click(cdp,'companion-new');
   await eventually(cdp,`document.getElementById('companion-messages').children.length>0`,'CONVERSATION_OPEN');

@@ -2031,7 +2031,7 @@ async function refreshCompanionInfo(){
   if(selected&&data.sessions.some(x=>x.id===selected))history.value=selected;
   companionProvider=data.provider;
   $('companion-provider').textContent=data.provider==='compatible'?'模型已配置':'离线互动';
-  $('companion-privacy').textContent=(data.transcriptsPersisted?'已开启本地对话持久化':'对话仅在服务进程内存中保留，重启即消失')
+  $('companion-privacy').textContent=(data.transcriptsPersisted?'对话原文和已完成的文字练习记录保存在本机工作区':'本次对话和文字练习记录只在 Alex 运行期间保留，停止或重启后会消失')
    +' · 不会自动控制设备 · 浏览器语音识别可能使用厂商在线服务';
   const scopeSelector=$('companion-progress-scope');
   const oldScope=scopeSelector.value;
