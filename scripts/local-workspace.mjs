@@ -1,7 +1,7 @@
 // Managed, offline-first family workspace. No credential file or live restore.
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {lstat,mkdir,open,readFile,realpath} from 'node:fs/promises';
+import {lstat,mkdir,open,readFile,readdir,realpath} from 'node:fs/promises';
 import {basename,dirname,join,resolve,sep} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {DEFAULT_STATE_FILES} from './release-preflight.mjs';
@@ -61,6 +61,34 @@ function makeBackupPath(layout,name){
  if(typeof name!=='string'||!backupName.test(name))fail('ALEX_LOCAL_INVALID_BACKUP_NAME');
  return join(layout.backups,name);
 }
+async function listBackups(layout){
+ const entries=await readdir(layout.backups,{withFileTypes:true});
+ const backups=[];
+ let ignoredEntries=0;
+ for(const entry of entries.sort((a,b)=>a.name.localeCompare(b.name,'en'))){
+  if(!entry.isDirectory()||!backupName.test(entry.name)){ignoredEntries++;continue;}
+  const directory=makeBackupPath(layout,entry.name);
+  try{await privateDir(directory);}
+  catch(error){
+   if(error.code==='ENOENT'||error.message==='ALEX_LOCAL_DIRECTORY_MUST_BE_OWNED_AND_PRIVATE'){
+    ignoredEntries++;continue;
+   }
+   throw error;
+  }
+  let status='manifest-present',manifestModifiedAt=null;
+  try{
+   const info=await lstat(join(directory,'backup-manifest.json'));
+   if(info.isFile()&&!info.isSymbolicLink())manifestModifiedAt=info.mtime.toISOString();
+   else status='manifest-unavailable';
+  }catch(error){
+   if(error.code!=='ENOENT')throw error;
+   status='manifest-missing';
+  }
+  backups.push({name:entry.name,status,manifestModifiedAt});
+ }
+ // Discovery is not integrity verification and does not read family files.
+ return {status:'backup-inventory',readOnly:true,integrityVerified:false,backups,ignoredEntries};
+}
 async function withOperation(layout,task){
  const lease=await acquireWriterLease(join(layout.root,'.alex-local-operation.lock'));
  try{return await task();}
@@ -107,9 +135,9 @@ async function launch(layout,port){
 }
 async function main(argv){
  const [action,rootArg,second,third]=argv;
- const lengths={init:[2],check:[2],start:[2,3],backup:[3],verify:[3],restore:[4]};
+ const lengths={init:[2],check:[2],start:[2,3],backups:[2],backup:[3],verify:[3],restore:[4]};
  if(!Object.hasOwn(lengths,action)||!lengths[action].includes(argv.length)||argv.some(v=>!v))
-  fail('Usage: local-workspace init|check ROOT; start ROOT [PORT]; backup|verify ROOT NAME; restore ROOT NAME NEW_ROOT');
+  fail('Usage: local-workspace init|check|backups ROOT; start ROOT [PORT]; backup|verify ROOT NAME; restore ROOT NAME NEW_ROOT');
  if(action==='init'){
   const root=await createLayout(rootArg);
   await markReady(root);
@@ -126,6 +154,7 @@ async function main(argv){
   process.exitCode=await launch(layout,Number(requestedPort));
   return;
  }
+ if(action==='backups')return listBackups(layout);
  const backup=makeBackupPath(layout,second);
  if(action==='verify'){
   await privateDir(backup);

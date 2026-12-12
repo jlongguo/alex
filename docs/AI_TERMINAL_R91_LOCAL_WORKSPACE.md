@@ -30,8 +30,12 @@ unset ALEX_PARENT_PASSWORD
 
 ```bash
 npm run alex:local -- backup "$HOME/alex-family" first-backup
+npm run alex:local -- backups "$HOME/alex-family"
 npm run alex:local -- verify "$HOME/alex-family" first-backup
 npm run alex:local -- restore "$HOME/alex-family" first-backup "$HOME/alex-family-recovered"
 ```
+
+不记得备份名时，用 `backups` 查看。它只读目录和清单文件的修改时间，不读取备份内容。
+`manifest-present` 只代表发现清单，不证明备份完整；选定后先运行 `verify`。
 
 备份只在工作区停止后执行，覆盖其状态目录顶层 JSON/JSONL，不包含父母启动密码、外部文件或未落盘的聊天。备份含家庭私有数据，保持本地私有权限；如果离开设备，请另行加密。恢复只复制到全新工作区，不覆盖现有部署。让系统分配端口启动恢复副本并亲自核对档案、独立登录和所需记录，再决定是否切换。若看到写入锁仍存在，先确认进程是否真正退出，不要直接删除锁。
