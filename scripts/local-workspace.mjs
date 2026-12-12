@@ -95,11 +95,16 @@ async function withOperation(layout,task){
  try{return await task();}
  finally{await lease.release();}
 }
+function requestedConversationRetention(value=process.env.ALEX_CONVERSATION_PERSIST??'0'){
+ if(value==='0')return 'process-only';
+ if(value==='1')return 'workspace-conversations-and-progress';
+ return 'invalid';
+}
 function serverEnv(layout,port){
  const password=process.env.ALEX_PARENT_PASSWORD;
  if(typeof password!=='string'||password.length<12)fail('ALEX_LOCAL_PARENT_PASSWORD_MIN_12');
  const persistent=process.env.ALEX_CONVERSATION_PERSIST??'0';
- if(!['0','1'].includes(persistent))fail('ALEX_LOCAL_INVALID_PERSISTENCE_MODE');
+ if(requestedConversationRetention(persistent)==='invalid')fail('ALEX_LOCAL_INVALID_PERSISTENCE_MODE');
  // Whitelist explicit settings. Do not inherit provider credentials, NODE_OPTIONS,
  // production file overrides or a browser/ROS/robot runtime from the caller.
  return {
@@ -165,15 +170,18 @@ async function main(argv){
    inspectWriterLease(join(layout.root,'.alex-local-operation.lock')),
    inspectWriterLease(join(layout.state,'.alex-writer.lock')),
   ]);
+  const conversationRetentionForNextStart=requestedConversationRetention();
   const locks=[operationLock,stateWriterLock];
   const lockNeedsReview=locks.some(lock=>lock.status!=='absent'&&lock.processState!=='responsive');
   const launchStatus=lockNeedsReview?'lock-review-required':
-   locks.some(lock=>lock.status!=='absent')?'lock-held':buildPresent?'ready':'build-missing';
+   locks.some(lock=>lock.status!=='absent')?'lock-held':
+   !buildPresent?'build-missing':conversationRetentionForNextStart==='invalid'?
+   'invalid-retention-config':'ready';
   return {status:'workspace-ready',workspace:layout.root,offlineOnly:true,
    nodeVersion:process.versions.node,buildPresent,
    operationLockPresent:operationLock.status!=='absent',
    stateWriterLockPresent:stateWriterLock.status!=='absent',
-   launchStatus,operationLock,stateWriterLock,readOnly:true};
+   launchStatus,operationLock,stateWriterLock,conversationRetentionForNextStart,readOnly:true};
  }
  if(action==='start'){
   const requestedPort=second??'0';

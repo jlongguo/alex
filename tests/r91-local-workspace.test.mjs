@@ -430,3 +430,56 @@ test('R108 local check distinguishes live process and leftover writer lock after
   await rm(temp,{recursive:true,force:true});
  }
 });
+
+test('R109 default local mode backs up profiles without conversation text or learning evidence',
+ {timeout:30000},async()=>{
+ const temp=await mkdtemp(join(tmpdir(),'alex-r109-'));
+ const root=join(temp,'family'),backup=join(temp,'backup'),recovered=join(temp,'recovered');
+ let live,clone;
+ try{
+  await json('init',root);
+  assert.equal((await json('check',root)).conversationRetentionForNextStart,'process-only');
+  const next=JSON.parse((await run(process.execPath,[entry,'check',root],{
+   cwd,env:{...env,ALEX_CONVERSATION_PERSIST:'1'},timeout:5000})).stdout);
+  assert.equal(next.conversationRetentionForNextStart,'workspace-conversations-and-progress');
+  live=await boot(root);
+  const parent=await post(live.base,'/api/auth/login',{role:'parent',secret:password});
+  const profile=await post(live.base,'/api/profiles',{
+   nickname:'Memory-only fixture',ageBand:'6-8',interests:[]},parent.cookie);
+  const pin='406109';
+  const cred=await post(live.base,'/api/learners/set-pin',{profileId:profile.data.profile.id,pin},parent.cookie);
+  assert.equal(cred.status,200);
+  const login=base=>post(base,'/api/auth/login',{role:'learner',code:cred.data.learner.code,secret:pin});
+  const a=await login(live.base);
+  assert.equal(a.status,200);
+  const lesson=await post(live.base,'/api/skills/invoke',
+   {id:'quiz.science',lessonId:'science.light.shadows'},a.cookie);
+  for(const text of ['B','A','B']){
+   const turn=await post(live.base,'/api/companion/turn',{id:lesson.data.session.id,text},a.cookie);
+   assert.equal(turn.status,200);
+  }
+  const journey=async(base,cookie)=>{
+   const res=await fetch(base+'/api/learning/journey',{headers:{Cookie:cookie}});
+   assert.equal(res.status,200);
+   return (await res.json()).report;
+  };
+  assert.equal((await journey(live.base,a.cookie)).completedTextExercises,1);
+  await stop(live);live=null;
+  await absent(join(root,'state','conversations.json'));
+  const snapshot=await json('backup-to',root,backup);
+  assert.equal(snapshot.verified.status,'verified');
+  const names=await readdir(backup);
+  assert.ok(names.includes('profiles.json')&&names.includes('learner-credentials.json'));
+  assert.ok(!names.includes('conversations.json'));
+  await json('restore-from',backup,recovered);
+  clone=await boot(recovered);
+  const resumed=await login(clone.base);
+  assert.equal(resumed.status,200);
+  const after=await journey(clone.base,resumed.cookie);
+  assert.equal(after.completedTextExercises,0);
+  assert.deepEqual(after.sessions,[]);
+ }finally{
+  await stop(live);await stop(clone);
+  await rm(temp,{recursive:true,force:true});
+ }
+});
