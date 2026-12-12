@@ -1181,10 +1181,12 @@ async function refreshFamilyOnboarding(){
   onboardingReport=report;
   onboardingCanCreate=report.nextStep==='create-profile'&&report.learners.length===0;
   $('onboarding-form').classList.toggle('hidden',!onboardingCanCreate);
-  $('family-first-run-entry').classList.toggle('hidden',report.complete);
+  const pending=report.pendingLearnerCount;
+  $('family-first-run-entry').classList.toggle('hidden',report.complete&&pending===0);
   $('onboarding-terminal-link').classList.toggle('hidden',!report.complete);
   status.textContent=report.complete?
-   '家庭基础配置已齐全；真实语音及儿童操作仍需单独验收。':
+   (pending>0?'已有孩子完成基础配置；还有 '+pending+' 个孩子的登录或隐私设置待补齐。':
+    '家庭基础配置已齐全；真实语音及儿童操作仍需单独验收。'):
    '下一步：'+(onboardingLabels[report.nextStep]??'核对配置')+'。如果已有档案，可直接补齐未完成的步骤。';
   list.innerHTML=report.steps.map(step=>
    '<div class="event-row"><span class="event-kind">'+(step.done?'已完成':'待设置')+

@@ -430,6 +430,8 @@ async function acceptance(){
    assert.equal(await resume(step),true);
   };
   await waitResume('pin');
+  assert.equal(await evaluate(cdp,`!document.getElementById('family-first-run-entry').classList.contains('hidden')`),true);
+  assert.match(await evaluate(cdp,`document.getElementById('onboarding-status').textContent`),/还有 1 个孩子/);
   assert.equal(await evaluate(cdp,"document.activeElement.id"),'learner-pin');
   assert.equal(await evaluate(cdp,"document.getElementById('learner-profile').value"),partialId);
   assert.equal(await evaluate(cdp,"document.getElementById('onboarding-form').classList.contains('hidden')"),true);
@@ -442,11 +444,12 @@ async function acceptance(){
   await evaluate(cdp,`document.getElementById('learner-privacy-form').requestSubmit();true`);
   await eventually(cdp,`!Array.from(document.querySelectorAll('#onboarding-resume button')).some(
     x=>x.dataset.onboardingProfile===${JSON.stringify(partialId)})`,'R89_PARTIAL_PROFILE_COMPLETED');
+  await eventually(cdp,`document.getElementById('family-first-run-entry').classList.contains('hidden')`,'R99_ALL_PROFILES_READY');
   const recovery=await fetch(server.base+'/api/learners/access',{headers:{Cookie:parent}});
   assert.equal(recovery.status,200);
   const secondCode=(await recovery.json()).learners.find(row=>row.profileId===partialId)?.code;
   assert.match(secondCode,/^[a-f0-9]{12}$/);
-  stages.push('family-onboarding-ui','family-onboarding-resumes-existing-profile');
+  stages.push('family-onboarding-ui','family-onboarding-resumes-existing-profile','multi-child-onboarding-entry');
   await click(cdp,'logout');
   await browserLogin(cdp,'learner','647219',learnerCode);
   assert.equal(await evaluate(cdp,`document.getElementById('onboarding-result').textContent`),'');

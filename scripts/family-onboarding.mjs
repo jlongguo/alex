@@ -29,6 +29,7 @@ export function familyOnboardingStatus({authMode,profiles,learners,privacyRows}=
  return structuredClone({schemaVersion:'alex.dev/family-onboarding/v1',
   status:next?'incomplete':'configured',nextStep:next,
   steps,learners:learnersState,complete:next===null,
+  pendingLearnerCount:learnersState.filter(x=>!x.hasCredential||!x.privacyReviewed).length,
   readOnly:true,deviceProvisioned:false,voiceVerified:false,
   note:'完成本地配置不证明云端语音、儿童使用旅程或实体设备通过验收'});
 }
