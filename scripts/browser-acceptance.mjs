@@ -698,6 +698,38 @@ async function acceptance(){
   assert.equal(await evaluate(cdp,`document.getElementById('companion-messages').children.length===0&&
    !document.getElementById('companion-send').disabled&&document.getElementById('companion-cancel').disabled`),true);
   stages.push('pin-revocation-browser-clears-ui','revoked-draft-and-delayed-text-reply-stay-private');
+
+  // A real history response that completed before the child opened a new
+  // lesson can arrive late. It must not erase the newer lesson or selection.
+  await evaluate(cdp,`(()=>{
+   const fetchNow=window.fetch;
+   window.fetch=async (path,options)=>{
+    if(path!=='/api/companion/sessions')return fetchNow(path,options);
+    window.fetch=fetchNow;
+    const response=await fetchNow(path,options);
+    if(!response.ok)throw Error('R120_HISTORY_FIXTURE_FAILED');
+    const previous=await response.text();
+    await new Promise(resolve=>{window.releasePreviousHistory=resolve;});
+    return new Response(previous,{status:response.status,headers:response.headers});
+   };
+   window.previousHistoryComplete=refreshCompanionInfo();
+   return true;
+  })()`);
+  await eventually(cdp,`typeof window.releasePreviousHistory==='function'`,'R120_PREVIOUS_HISTORY_HELD');
+  await input(cdp,'companion-mode','english');
+  await eventually(cdp,`Array.from(document.getElementById('companion-lesson').options)
+   .some(option=>option.value==='english.a1.cafe')`,'R120_ENGLISH_OPTIONS');
+  await input(cdp,'companion-lesson','english.a1.cafe');
+  await click(cdp,'companion-new');
+  const currentLesson=await eventually(cdp,`!companionBusy&&
+   document.getElementById('companion-messages').textContent.includes('You are in a cafe')&&
+   document.getElementById('companion-history').value`,'R120_NEW_LESSON_VISIBLE');
+  await evaluate(cdp,`(async()=>{window.releasePreviousHistory();await window.previousHistoryComplete;
+   delete window.releasePreviousHistory;delete window.previousHistoryComplete;return true;})()`);
+  assert.equal(await evaluate(cdp,`document.getElementById('companion-history').value`),currentLesson,
+   'R120 earlier history must not erase the newer selection');
+  assert.equal(await evaluate(cdp,`document.getElementById('companion-messages').textContent.includes('You are in a cafe')`),true);
+  stages.push('stale-history-response-keeps-new-lesson-open');
   // Two actual tabs share Chrome's cookie jar. Stall the old tab's ordinary
   // state poll, so switching users cannot depend on observing a brief 401
   // between logout and the next successful login.
