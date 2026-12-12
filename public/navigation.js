@@ -26,9 +26,27 @@
       else link.removeAttribute('aria-current');
     }
   }
-  window.addEventListener('hashchange', () => {renderNavigation(); window.scrollTo(0,0);});
+  const terminalHash = '#companion-section';
+  function revealTerminal() {
+    if (window.location.hash !== terminalHash) return false;
+    window.requestAnimationFrame(() => {
+      if (window.location.hash !== terminalHash) return;
+      document.getElementById('companion-section').scrollIntoView({block:'start'});
+      if (document.getElementById('auth-overlay').classList.contains('hidden'))
+        document.getElementById('companion-heading').focus({preventScroll:true});
+    });
+    return true;
+  }
+  window.addEventListener('hashchange', () => {
+    renderNavigation();
+    if (!revealTerminal()) window.scrollTo(0,0);
+  });
   for (const link of links) link.addEventListener('click', () => {
     if (window.location.hash === link.getAttribute('href')) renderNavigation();
   });
+  for (const link of document.querySelectorAll('a[href="#companion-section"]'))
+    link.addEventListener('click', () => { revealTerminal(); });
+  window.addEventListener('alex:console-ready', revealTerminal);
   renderNavigation();
+  revealTerminal();
 })();

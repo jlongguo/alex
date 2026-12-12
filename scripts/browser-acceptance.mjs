@@ -505,6 +505,29 @@ async function acceptance(){
   const secondCode=(await recovery.json()).learners.find(row=>row.profileId===partialId)?.code;
   assert.match(secondCode,/^[a-f0-9]{12}$/);
   stages.push('family-onboarding-ui','family-onboarding-resumes-existing-profile','guided-privacy-during-pending-refresh','multi-child-onboarding-entry');
+
+  await eventually(cdp,`document.getElementById('onboarding-terminal-link').getClientRects().length>0`,'R124_ONBOARDING_RETURN_VISIBLE');
+  await click(cdp,'onboarding-terminal-link');
+  await eventually(cdp,`document.body.dataset.currentPage==='overview'`,'R124_RETURN_TO_OVERVIEW');
+  assert.equal(await evaluate(cdp,'location.hash'),'#companion-section',
+   'R124 the onboarding return link must land on the interaction terminal, not the overview top');
+  const atTerminal=`(()=>{
+   const heading=document.getElementById('companion-heading');
+   const bounds=heading.getBoundingClientRect();
+   return scrollY>0&&bounds.top>=0&&bounds.top<innerHeight&&document.activeElement===heading;
+  })()`;
+  await eventually(cdp,atTerminal,'R124_TERMINAL_SCROLLED_AND_FOCUSED');
+  await evaluate(cdp,`history.back();true`);
+  await eventually(cdp,`document.body.dataset.currentPage==='family'`,'R124_BROWSER_BACK_TO_FAMILY');
+  await evaluate(cdp,`history.forward();true`);
+  await eventually(cdp,atTerminal,'R124_BROWSER_FORWARD_TO_TERMINAL');
+  await evaluate(cdp,`window.r124BeforeReload=true;true`);
+  await cdp.send('Page.reload');
+  await eventually(cdp,`window.r124BeforeReload!==true&&
+   document.getElementById('auth-session-status')?.textContent==='家长已验证'`,'R124_NEW_DOCUMENT_AUTHENTICATED');
+  await eventually(cdp,atTerminal,'R124_BOOKMARK_OPENS_VISIBLE_TERMINAL');
+  stages.push('onboarding-return-and-bookmark-open-interaction-terminal');
+
   await click(cdp,'logout');
   await browserLogin(cdp,'learner','647219',learnerCode);
   assert.equal(await evaluate(cdp,`document.getElementById('onboarding-result').textContent`),'');
