@@ -129,11 +129,15 @@ async function launch(layout,port){
   const oldMask=process.umask(0o077);
   let child;
   try{child=spawn(process.execPath,[join(appDir,'scripts','server.mjs')],
-   {cwd:appDir,env,stdio:['inherit','inherit','inherit','ipc']});}
+   {cwd:appDir,env,
+    // On Unix the launcher alone receives terminal group signals. The
+    // attached IPC channel, not the terminal, owns the server's lifecycle.
+    detached:process.platform!=='win32',stdio:['inherit','inherit','inherit','ipc']});}
   finally{process.umask(oldMask);}
-  let stopping=false;
   const stop=()=>{
-   if(!stopping){stopping=true;child.kill('SIGTERM');}
+   // An OS signal can kill the child before it installs signal handlers.
+   // Disconnect remains visible even when requested during initialization.
+   if(child.connected)child.disconnect();
   };
   process.on('SIGINT',stop);process.on('SIGTERM',stop);
   try{
