@@ -57,3 +57,16 @@ test('R44 不完整状态拒绝生成看似成功的初始化报告',()=>{
  assert.throws(()=>familyOnboardingStatus({...input(),profiles:[null]}),
   /INVALID_FAMILY_ONBOARDING/);
 });
+
+test('R99 一个孩子已配置不掩盖其他档案还需独立 PIN 或隐私审查',()=>{
+ const state={...input(),profiles:[profile(a),profile(b)],
+  learners:[{profileId:a}],privacyRows:[{profileId:a,preferences:{}}]};
+ let report=familyOnboardingStatus(state);
+ assert.equal(report.complete,true); // retains the existing one-learner readiness contract
+ assert.equal(report.pendingLearnerCount,1);
+ state.learners.push({profileId:b});
+ report=familyOnboardingStatus(state);
+ assert.equal(report.pendingLearnerCount,1);
+ state.privacyRows.push({profileId:b,preferences:{}});
+ assert.equal(familyOnboardingStatus(state).pendingLearnerCount,0);
+});
