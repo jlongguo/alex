@@ -2145,10 +2145,13 @@ $('learner-journey-start-course').addEventListener('click',()=>{
  launcher.click();
 });
 // R46 只读旅程：儿童只能看到自己的会话元数据，不能触发设备动作。
+let learnerJourneyRequest=0;
 async function refreshLearnerJourney(){
  const status=$('learner-journey-status'),list=$('learner-journey-plans');
  const button=$('learner-journey-resume');
- const identity=companionActor,token=learnerResume.token();
+ const identity=companionActor,token=learnerResume.token(),request=++learnerJourneyRequest;
+ // Identity alone cannot distinguish overlapping refreshes by the same learner.
+ const stillCurrent=()=>request===learnerJourneyRequest&&learnerResume.current(identity,token);
  button.disabled=true;
  if(authorizedActor!=='child'||!identity?.startsWith('learner:')){
   status.textContent='请使用独立学习者账号登录后查看自己的学习旅程。';
@@ -2156,11 +2159,11 @@ async function refreshLearnerJourney(){
  }
  try{
   const response=await fetch('/api/learning/journey',{cache:'no-store'});
-  if(!learnerResume.current(identity,token))return;
+  if(!stillCurrent())return;
   if(!response.ok)throw Error(response.status===401||response.status===403
    ?'学习者登录已失效，请重新登录':'学习旅程暂不可用，请检查本地服务连接');
   const {report}=await response.json();
-  if(!learnerResume.current(identity,token))return;
+  if(!stillCurrent())return;
   if(!learnerResume.acceptJourney(identity,token,report))
    throw Error('学习旅程身份或会话数据验证失败');
   renderJourneyCourse();
@@ -2173,7 +2176,7 @@ async function refreshLearnerJourney(){
   }).join('');
   button.disabled=!learnerResume.latest(identity,token);
  }catch(error){
-  if(!learnerResume.current(identity,token))return;
+  if(!stillCurrent())return;
   learnerResume.forget();
   renderJourneyCourse();
   status.textContent=error.message;
