@@ -104,9 +104,16 @@ export async function createOfflineBackup({sourceDir,destinationDir}={}){
   destination,coverage:'top-level-json-jsonl-only',fullApplicationBackup:false,
   verified:await verifyOfflineBackup({directory:destination})};
 }
-export async function verifyOfflineBackup({directory}={}){
- if(typeof directory!=='string'||!directory)fail('ALEX_BACKUP_INVALID_PATH');
- const root=resolve(directory);
+async function readSnapshotFile(root,item){
+ const path=join(root,item.name),stat=await lstat(path);
+ if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==item.size)
+  fail('ALEX_BACKUP_FILE_MISMATCH');
+ const data=await readFile(path);
+ if(data.length!==item.size||sha(data)!==item.sha256)
+  fail('ALEX_BACKUP_FILE_MISMATCH');
+ return data;
+}
+async function verifiedManifest(root){
  await ensureDirectory(root);
  const manifestPath=join(root,'backup-manifest.json');
  const manifestInfo=await lstat(manifestPath).catch(error=>{
@@ -123,45 +130,51 @@ export async function verifyOfflineBackup({directory}={}){
  if(!same(sorted(found.map(x=>x.name)),sorted(['backup-manifest.json',
   ...manifest.files.map(f=>f.name)])))fail('ALEX_BACKUP_UNEXPECTED_FILE');
  for(const item of manifest.files){
-  const path=join(root,item.name),stat=await lstat(path);
-  if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==item.size)
-   fail('ALEX_BACKUP_FILE_MISMATCH');
-  const data=await readFile(path);
-  if(data.length!==item.size||sha(data)!==item.sha256)
-   fail('ALEX_BACKUP_FILE_MISMATCH');
+  const data=await readSnapshotFile(root,item);
   if(item.name.endsWith('.json')){
    try{JSON.parse(data.toString('utf8'));}
    catch{fail('ALEX_BACKUP_INVALID_JSON');}
   }
  }
+ return manifest;
+}
+export async function verifyOfflineBackup({directory}={}){
+ if(typeof directory!=='string'||!directory)fail('ALEX_BACKUP_INVALID_PATH');
+ const manifest=await verifiedManifest(resolve(directory));
  return {status:'verified',snapshotId:manifest.snapshotId,files:manifest.files.length,
   bytes:manifest.files.reduce((a,f)=>a+f.size,0),readOnly:true,restored:false,
   coverage:'top-level-json-jsonl-only',fullApplicationBackup:false};
 }
-export async function planOfflineRestore({directory,targetDir}={}){
- if(typeof targetDir!=='string'||!targetDir)fail('ALEX_BACKUP_INVALID_PATH');
+function restorePaths(directory,targetDir){
+ if(typeof targetDir!=='string'||!targetDir||typeof directory!=='string'||!directory)
+  fail('ALEX_BACKUP_INVALID_PATH');
  const target=resolve(targetDir),source=resolve(directory);
  if(target===source||target.startsWith(source+sep)||source.startsWith(target+sep))
   fail('ALEX_BACKUP_OVERLAPPING_PATH');
- const verified=await verifyOfflineBackup({directory:source});
- // 目标必须是存在的空目录，不能以 dry-run 为由覆盖当前活跃家庭状态。
+ return {source,target};
+}
+async function requireEmptyTarget(target){
+ // The caller never overwrites an active or partial workspace.
  await ensureDirectory(target);
- const files=await readdir(target);
- if(files.length)fail('ALEX_RESTORE_TARGET_NOT_EMPTY');
+ if((await readdir(target)).length)fail('ALEX_RESTORE_TARGET_NOT_EMPTY');
+}
+export async function planOfflineRestore({directory,targetDir}={}){
+ const {source,target}=restorePaths(directory,targetDir);
+ const verified=await verifyOfflineBackup({directory:source});
+ await requireEmptyTarget(target);
  return {...verified,target,eligibleForManualRestore:true,
   readOnly:true,restored:false,execution:'not-implemented'};
 }
-// 只允许向现有的空 staging 目录还原副本，不修改真实状态目录。
-export async function stageOfflineRestore({directory,targetDir}={}){
- const plan=await planOfflineRestore({directory,targetDir});
- const root=resolve(directory),target=resolve(targetDir);
- const manifest=validateManifest(JSON.parse(await readFile(join(root,'backup-manifest.json'),'utf8')));
+// Copy the exact verified version, not whichever manifest is present later.
+export async function stageOfflineRestore({directory,targetDir,prepareTarget}={}){
+ const {source,target}=restorePaths(directory,targetDir);
+ const manifest=await verifiedManifest(source);
+ // The managed launcher reserves its workspace only after source verification.
+ if(prepareTarget)await prepareTarget();
+ await requireEmptyTarget(target);
  let bytes=0;
  for(const item of manifest.files){
-  // 在每一次写入前重新验证备份文件，避免预演与写入之间发生未察觉的修改。
-  const data=await readFile(join(root,item.name));
-  if(data.length!==item.size||sha(data)!==item.sha256)
-   fail('ALEX_BACKUP_FILE_MISMATCH');
+  const data=await readSnapshotFile(source,item);
   await writeNew(join(target,item.name),data);
   bytes+=data.length;
  }
@@ -169,7 +182,7 @@ export async function stageOfflineRestore({directory,targetDir}={}){
  if(!same(evidence.map(f=>f.name+':'+f.sha256),
   manifest.files.map(f=>f.name+':'+f.sha256)))
   fail('ALEX_RESTORE_STAGING_MISMATCH');
- return {status:'staged',snapshotId:plan.snapshotId,files:plan.files,bytes,
+ return {status:'staged',snapshotId:manifest.snapshotId,files:manifest.files.length,bytes,
   target,productionRestored:false,stagingOnly:true,
   warning:'仅在全新空目录中还原，不能据此证明业务加载或全链路运行验收'};
 }

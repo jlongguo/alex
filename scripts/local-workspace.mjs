@@ -152,13 +152,13 @@ const overlaps=(a,b)=>a===b||a.startsWith(b+sep)||b.startsWith(a+sep);
 async function recoverWorkspace(backup,target){
  await privateDir(backup);
  if(overlaps(backup,target))fail('ALEX_LOCAL_OVERLAPPING_WORKSPACE');
- // Validate the source before reserving a destination. The new workspace is
- // not startable until the independent copy-and-verify step completes.
- await verifyOfflineBackup({directory:backup});
- const output=await createLayout(target);
- const staged=await stageOfflineRestore({directory:backup,targetDir:join(output,'state')});
- await markReady(output);
- return {status:'restored-to-new-workspace',workspace:output,stagingOnly:true,
+ // Pin the verified source before the destination is created.
+ const staged=await stageOfflineRestore({directory:backup,targetDir:join(target,'state'),
+  prepareTarget:async()=>{
+   if(await createLayout(target)!==target)fail('ALEX_LOCAL_RESTORE_TARGET_CHANGED');
+  }});
+ await markReady(target);
+ return {status:'restored-to-new-workspace',workspace:target,stagingOnly:true,
   productionRestored:false,files:staged.files,snapshotId:staged.snapshotId};
 }
 async function main(argv){

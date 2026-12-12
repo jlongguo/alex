@@ -116,3 +116,47 @@ test('R112 copies one state file at a time without exposing the manifest early',
   assert.equal(await readFile(join(staging,'b.json'),'utf8'),two);
  }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test('R116 managed restore never switches to a replacement backup after verification',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'alex-r116-restore-'));
+ const local=resolve(import.meta.dirname,'../scripts/local-workspace.mjs');
+ const cli=(...args)=>spawnSync(process.execPath,args,{encoding:'utf8',timeout:10000});
+ const backup=join(root,'picked'),alternate=join(root,'alternate'),original=join(root,'original');
+ const target=join(root,'restore'),retry=join(root,'retry'),hook=join(root,'simulate-sync.mjs');
+ const one='{"fixture":"first"}',two='{"fixture":"other"}';
+ try{
+  for(const [name,dir,body] of [['src1',backup,one],['src2',alternate,two]]){
+   const source=join(root,name);
+   await mkdir(source);
+   await writeFile(join(source,'state.json'),body);
+   const res=run('create',source,dir);
+   assert.equal(res.status,0,res.stderr);
+  }
+  const verified=JSON.parse(run('verify',backup).stdout);
+  // Simulate a sync client replacing the selected folder as the destination
+  // is reserved. Both copies are individually valid and have equal file sizes.
+  await writeFile(hook,`
+    import {createRequire,syncBuiltinESMExports} from 'node:module';
+    const fs=createRequire(import.meta.url)('node:fs/promises'),mkdir=fs.mkdir;
+    fs.mkdir=async (path,...args)=>{
+     if(path===${JSON.stringify(target)}){
+      await fs.rename(${JSON.stringify(backup)},${JSON.stringify(original)});
+      await fs.rename(${JSON.stringify(alternate)},${JSON.stringify(backup)});
+     }
+     return mkdir(path,...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const result=cli('--import',hook,local,'restore-from',backup,target);
+  assert.equal(result.status,1,result.stdout);
+  assert.match(result.stderr,/ALEX_BACKUP_FILE_MISMATCH/);
+  await assert.rejects(readFile(join(target,'alex-workspace.json')),{code:'ENOENT'});
+  await assert.rejects(readFile(join(target,'state','state.json')),{code:'ENOENT'});
+  assert.equal(JSON.parse(run('verify',original).stdout).snapshotId,verified.snapshotId);
+  assert.equal(run('verify',backup).status,0);
+  const good=cli(local,'restore-from',original,retry);
+  assert.equal(good.status,0,good.stderr);
+  assert.equal(JSON.parse(good.stdout).snapshotId,verified.snapshotId);
+  assert.equal(await readFile(join(retry,'state','state.json'),'utf8'),one);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
