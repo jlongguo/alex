@@ -572,6 +572,13 @@ async function acceptance(){
   await eventually(cdp,`document.getElementById('companion-lesson').value==='english.a1.cafe'&&
    document.getElementById('companion-messages').textContent.includes('You are in a cafe')&&
    document.activeElement.id==='companion-text'`,'R105_RECOMMENDATION_OPENS_EXACT_OFFLINE_LESSON');
+  const readJourney=`fetch('/api/learning/journey',{cache:'no-store'}).then(r=>r.json()).then(x=>x.report)`;
+  const preResume=await evaluate(cdp,readJourney);
+  assert.ok(preResume.nextCourseSessionId);
+  await input(cdp,'companion-text','I’d like some tea, please.');
+  await evaluate(cdp,`document.getElementById('companion-form').requestSubmit();true`);
+  await eventually(cdp,`document.getElementById('companion-messages').textContent.includes('I’d like some tea, please.')&&
+   !document.getElementById('companion-send').disabled`,'R106_CAFE_PROGRESS_SAVED');
   await click(cdp,'logout');
   await browserLogin(cdp,'learner','647220',secondCode);
   await eventually(cdp,`document.getElementById('learner-journey-status').textContent.includes('已有 0 个可恢复会话')`,
@@ -582,6 +589,14 @@ async function acceptance(){
   await browserLogin(cdp,'learner','647219',learnerCode);
   await eventually(cdp,`!${courseButton}.disabled&&${courseButton}.textContent.includes('咖啡店')`,
    'R105_RECOMMENDATION_RESTORED_FOR_OWNER');
+  assert.match(await evaluate(cdp,`${courseButton}.textContent`),/^继续/);
+  await click(cdp,'learner-journey-start-course');
+  await eventually(cdp,`document.getElementById('companion-messages').textContent.includes('I’d like some tea, please.')&&
+    document.activeElement.id==='companion-text'`,'R106_RECOMMENDED_COURSE_RESUMED_NOT_RECREATED');
+  const afterResume=await evaluate(cdp,readJourney);
+  assert.equal(afterResume.nextCourseSessionId,preResume.nextCourseSessionId);
+  assert.equal(afterResume.sessions.length,preResume.sessions.length);
+  stages.push('recommended-course-restores-the-same-unfinished-session');
   stages.push('assigned-offline-lesson-launch-and-sibling-isolation');
   await parentAction(server.base,parent,'/api/learners/set-pin',{
    profileId:firstProfile.id,pin:'738291'

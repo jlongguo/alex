@@ -2096,12 +2096,15 @@ function renderJourneyCourse(){
  const course=recommendedJourneyCourse();
  button.classList.toggle('hidden',!course);
  button.disabled=!course;
- button.textContent=course?'开始：'+course.title:'开始推荐课程';
+ const resumeCourse=learnerResume.recommendedSession(companionActor,learnerResume.token());
+ button.textContent=course?(resumeCourse?'继续：':'开始：')+course.title:'开始推荐课程';
 }
 $('learner-journey-start-course').addEventListener('click',()=>{
  const course=recommendedJourneyCourse();
  const launcher=$('companion-new');
  if(!course||companionBusy||launcher.disabled)return;
+ const session=learnerResume.recommendedSession(companionActor,learnerResume.token());
+ if(session){void resumeOwnLearnerSession(session);return;}
  $('companion-mode').value=course.mode;
  fillLessonOptions(course.mode,course.id);
  launcher.click();
@@ -2143,10 +2146,9 @@ async function refreshLearnerJourney(){
  }
 }
 $('learner-journey-refresh').addEventListener('click',()=>void refreshLearnerJourney());
-$('learner-journey-resume').addEventListener('click',async()=>{
+async function resumeOwnLearnerSession(id){
  if(companionBusy||authorizedActor!=='child')return;
  const identity=companionActor,token=learnerResume.token();
- const id=learnerResume.latest(identity,token);
  if(!id||!learnerResume.owns(identity,token,id))return;
  companionBusy=true;
  $('learner-journey-resume').disabled=true;
@@ -2165,6 +2167,9 @@ $('learner-journey-resume').addEventListener('click',async()=>{
   companionBusy=false;
   $('learner-journey-resume').disabled=!learnerResume.latest(companionActor,learnerResume.token());
  }
+}
+$('learner-journey-resume').addEventListener('click',()=>{
+ void resumeOwnLearnerSession(learnerResume.latest(companionActor,learnerResume.token()));
 });
 $('companion-history').addEventListener('change',async()=>{
  if(!authorizedActor||companionBusy)return;
@@ -2182,6 +2187,7 @@ $('companion-new').addEventListener('click',async()=>{
   companionSessionId=res.session.id;
   showCompanion(res.session);
   await refreshCompanionInfo();
+  if(authorizedActor==='child')await refreshLearnerJourney();
   companionState('idle');
   companionNotice('新的文字对话已开始。');
   $('companion-text').focus();
