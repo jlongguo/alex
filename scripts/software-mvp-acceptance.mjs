@@ -131,6 +131,9 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         'unset ALEX_PARENT_PASSWORD',
         '```',
         '密码至少 12 字符。打开终端显示的本机地址；已初始化的目录不要再次 init。',
+        '原工作区丢失时，使用仍在的备份目录（含清单和状态文件）：',
+        '`node scripts/local-workspace.mjs restore-from /path/to/private-backup "$HOME/alex-recovered"`',
+        '恢复到全新目录，不覆盖其他工作区。恢复后用上面的 start 命令启动新目录。',
         '本包只用于本地软件评审，不是发布许可，不含真实家庭数据。',
         '',
       ].join('\n'));
@@ -154,7 +157,7 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
     }
     const result = await stage('isolated-workspace', process.execPath,
       ['--test','--test-reporter=tap','tests/r91-local-workspace.test.mjs'], runDirectory, 65000);
-    if (!/^# tests 5$/m.test(result.stdout) || !/^# pass 5$/m.test(result.stdout) ||
+    if (!/^# tests 6$/m.test(result.stdout) || !/^# pass 6$/m.test(result.stdout) ||
         !/^# fail 0$/m.test(result.stdout) || !/^# skipped 0$/m.test(result.stdout) ||
         !/^# todo 0$/m.test(result.stdout)) throw Error('ACCEPTANCE_INCOMPLETE_WORKSPACE_EVIDENCE');
     let runtime;
@@ -165,7 +168,7 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         throw Error(error.code==='EEXIST'?'ACCEPTANCE_RUNTIME_OUTPUT_EXISTS':'ACCEPTANCE_RUNTIME_OUTPUT_FAILED',{cause:error});
       }
       runtime={archiveSha256:sha256(runtimeBytes),archiveBytes:runtimeBytes.length,
-        workspaceTestsPassed:5,projectDependencyInstallRequiredOnTarget:false};
+        workspaceTestsPassed:6,projectDependencyInstallRequiredOnTarget:false};
     }
     return {
       schema: 'alex.dev/offline-software-acceptance/v1',
@@ -173,8 +176,9 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
       commit, archiveSha256: digest, archiveBytes: canonical.length,
       checks: ['archive-identity', 'locked-install', 'build', 'isolated-family-login-and-restore',
         'corrupt-restore-and-path-rejection', 'offline-courses-progress-and-story-recovery',
-        'restored-sibling-isolation', 'local-port-conflict-and-recovery', 'read-only-backup-discovery'],
-      localWorkspaceTestsPassed: 5,
+        'restored-sibling-isolation', 'local-port-conflict-and-recovery', 'read-only-backup-discovery',
+        'standalone-backup-recovery-without-original-workspace'],
+      localWorkspaceTestsPassed: 6,
       ...(runtime?{portableRuntime:runtime}:{}),
       runtimeEvidence: 'not-tested',
       releaseApproved: false, deploymentPerformed: false, physicalSafetyCertified: false,

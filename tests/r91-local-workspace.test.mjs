@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile,spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {chmod,lstat,mkdir,mkdtemp,readFile,readdir,rm,symlink,writeFile} from 'node:fs/promises';
+import {chmod,cp,lstat,mkdir,mkdtemp,readFile,readdir,rename,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {createServer} from 'node:http';
 import {join,resolve} from 'node:path';
@@ -282,6 +282,72 @@ test('R98 local CLI discovers backup names without reading or certifying their c
   assert.equal((await json('backups',root)).backups[0].status,'manifest-present');
   await assert.rejects(invoke('verify',root,'ready'),/ALEX_BACKUP_FILE_MISMATCH/);
  }finally{
+  await rm(temp,{recursive:true,force:true});
+ }
+});
+
+test('R101 restores a standalone backup when the original household workspace is gone',
+ {timeout:30000},async()=>{
+ const temp=await mkdtemp(join(tmpdir(),'alex-r101-'));
+ const root=join(temp,'original'),archived=join(temp,'saved-backup'),target=join(temp,'new-family');
+ const rejected=join(temp,'must-not-create'),bad=join(temp,'corrupt-backup');
+ let live,clone;
+ try{
+  await json('init',root);
+  live=await boot(root);
+  const parent=await post(live.base,'/api/auth/login',{role:'parent',secret:password});
+  assert.equal(parent.status,200);
+  const profile=await post(live.base,'/api/profiles',
+   {nickname:'Recovery fixture',ageBand:'6-8',interests:[]},parent.cookie);
+  assert.equal(profile.status,200);
+  const profileId=profile.data.profile.id;
+  const pin='402611';
+  const learner=await post(live.base,'/api/learners/set-pin',{profileId,pin},parent.cookie);
+  assert.equal(learner.status,200);
+  await stop(live);live=null;
+
+  const snapshot=await json('backup',root,'recovery');
+  await cp(join(root,'backups','recovery'),archived,{recursive:true});
+  await rename(root,join(temp,'disconnected'));
+  await absent(root);
+  const originalNames=(await readdir(archived)).sort();
+  const originalBytes=await Promise.all(originalNames.map(name=>readFile(join(archived,name))));
+
+  await cp(archived,bad,{recursive:true});
+  const profilePath=join(bad,'profiles.json');
+  const corrupted=await readFile(profilePath);
+  corrupted[0]^=1;
+  await writeFile(profilePath,corrupted);
+  await assert.rejects(invoke('restore-from',bad,rejected),/ALEX_BACKUP_FILE_MISMATCH/);
+  await absent(rejected);
+  await chmod(bad,0o755);
+  await assert.rejects(invoke('restore-from',bad,rejected),/ALEX_LOCAL_DIRECTORY_MUST_BE_OWNED_AND_PRIVATE/);
+  await absent(rejected);
+  await symlink(archived,join(temp,'linked-backup'));
+  await assert.rejects(invoke('restore-from',join(temp,'linked-backup'),rejected),
+   /ALEX_LOCAL_DIRECTORY_MUST_BE_OWNED_AND_PRIVATE/);
+  await absent(rejected);
+  await assert.rejects(invoke('restore-from',archived,join(archived,'nested')),
+   /ALEX_LOCAL_OVERLAPPING_WORKSPACE/);
+
+  const recovered=await json('restore-from',archived,target);
+  assert.equal(recovered.snapshotId,snapshot.snapshotId);
+  assert.equal(recovered.productionRestored,false);
+  assert.equal((await json('check',target)).status,'workspace-ready');
+  await assert.rejects(invoke('restore-from',archived,target),/ALEX_LOCAL_WORKSPACE_EXISTS/);
+  assert.deepEqual((await readdir(archived)).sort(),originalNames);
+  assert.deepEqual(await Promise.all(originalNames.map(name=>readFile(join(archived,name)))),originalBytes);
+
+  clone=await boot(target);
+  const child=await post(clone.base,'/api/auth/login',{role:'learner',code:learner.data.learner.code,secret:pin});
+  assert.equal(child.status,200);
+  const owner=await post(clone.base,'/api/auth/login',{role:'parent',secret:password});
+  assert.equal(owner.status,200);
+  const profiles=await fetch(clone.base+'/api/profiles',{headers:{Cookie:owner.cookie}});
+  assert.equal(profiles.status,200);
+  assert.ok((await profiles.json()).profiles.some(p=>p.id===profileId&&p.nickname==='Recovery fixture'));
+ }finally{
+  await stop(live);await stop(clone);
   await rm(temp,{recursive:true,force:true});
  }
 });
