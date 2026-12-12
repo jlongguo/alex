@@ -80,3 +80,39 @@ test('R111 failed copy never verifies or restores as a completed backup',async()
   assert.equal(await readFile(join(staging,'state.json'),'utf8'),after);
  }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test('R112 copies one state file at a time without exposing the manifest early',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'alex-r112-copy-'));
+ try{
+  const source=join(root,'source'),backup=join(root,'backup'),staging=join(root,'staging');
+  const first=join(source,'a.json'),second=join(source,'b.json'),hook=join(root,'inspect-copy.mjs');
+  const one='{"fixture":"alpha"}',two='{"fixture":"beta"}';
+  await mkdir(source);await mkdir(staging);
+  await writeFile(first,one);await writeFile(second,two);
+  // In this disposable process, inspect the copy at the first read of file B.
+  // This catches retaining all input buffers and copying them only at the end.
+  await writeFile(hook,`
+    import {createRequire,syncBuiltinESMExports} from 'node:module';
+    import assert from 'node:assert/strict';
+    const fs=createRequire(import.meta.url)('node:fs/promises');
+    const read=fs.readFile;
+    let checked=false;
+    fs.readFile=async (path,...args)=>{
+     if(!checked&&path===${JSON.stringify(second)}){
+      checked=true;
+      assert.equal(await read(${JSON.stringify(join(backup,'a.json'))},'utf8'),${JSON.stringify(one)});
+      await assert.rejects(read(${JSON.stringify(join(backup,'backup-manifest.json'))}),{code:'ENOENT'});
+     }
+     return read(path,...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const create=spawnSync(process.execPath,['--import',hook,script,'create',source,backup],
+   {encoding:'utf8',timeout:10000});
+  assert.equal(create.status,0,create.stderr);
+  assert.equal(JSON.parse(create.stdout).files,2);
+  assert.equal(run('restore-stage',backup,staging).status,0);
+  assert.equal(await readFile(join(staging,'a.json'),'utf8'),one);
+  assert.equal(await readFile(join(staging,'b.json'),'utf8'),two);
+ }finally{await rm(root,{recursive:true,force:true});}
+});

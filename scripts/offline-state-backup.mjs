@@ -19,7 +19,7 @@ async function ensureDirectory(path){
  const info=await lstat(path);
  if(!info.isDirectory()||info.isSymbolicLink())fail('ALEX_BACKUP_UNSAFE_DIRECTORY');
 }
-async function inventory(root){
+async function inventory(root, {prepare, copy} = {}){
  await ensureDirectory(root);
  await noLock(root);
  const entries=await readdir(root,{withFileTypes:true});
@@ -30,7 +30,8 @@ async function inventory(root){
  for(const entry of entries){
   if(filePattern.test(entry.name)&&!entry.isFile())fail('ALEX_BACKUP_UNSAFE_STATE_FILE');
  }
- const result=[],data=new Map();
+ if(prepare)await prepare(names);
+ const files=[];
  for(const name of names){
   const path=join(root,name);
   const stat=await lstat(path);
@@ -45,11 +46,11 @@ async function inventory(root){
    if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))
     fail('ALEX_BACKUP_INVALID_JSON');
   }
-  result.push({name,size:bytes.length,sha256:sha(bytes)});
-  data.set(name,bytes);
+  files.push({name,size:bytes.length,sha256:sha(bytes)});
+  if(copy)await copy(name,bytes);
  }
  await noLock(root);
- return {files:result,data};
+ return files;
 }
 async function writeNew(path,bytes){
  const handle=await open(path,'wx',0o600);
@@ -82,26 +83,23 @@ export async function createOfflineBackup({sourceDir,destinationDir}={}){
   source.startsWith(destination+sep))fail('ALEX_BACKUP_OVERLAPPING_PATH');
  const parent=dirname(destination);
  await ensureDirectory(parent);
- const {files,data}=await inventory(source);
- if(!files.length)fail('ALEX_BACKUP_NO_STATE_FILES');
- // 原子声明全新备份目录；绝不覆盖已有备份或源目录中的数据。
- await mkdir(destination,{mode:0o700});
+ const files=await inventory(source,{
+  async prepare(names){
+   if(!names.length)fail('ALEX_BACKUP_NO_STATE_FILES');
+   // Reserve a new directory; failed copies remain uncommitted and cannot restore.
+   await mkdir(destination,{mode:0o700});
+  },
+  copy:(name,bytes)=>writeNew(join(destination,name),bytes)
+ });
  const manifest={schemaVersion:'alex.dev/offline-backup/v1',snapshotId:randomUUID(),files};
- try{
-  for(const item of files)await writeNew(join(destination,item.name),data.get(item.name));
-  // 采集后再次核对源文件哈希，尽量检测绕过锁的并发改动。
-  const after=await inventory(source);
-  if(!same(files.map(f=>f.name+':'+f.sha256),
-   after.files.map(f=>f.name+':'+f.sha256)))fail('ALEX_BACKUP_SOURCE_CHANGED');
-  // The manifest commits the snapshot. Readers must never see it before the
-  // source recheck passes or while the manifest is only partially written.
-  const pending=join(destination,'.backup-manifest.pending');
-  await writeNew(pending,Buffer.from(JSON.stringify(manifest)+'\n'));
-  await rename(pending,join(destination,'backup-manifest.json'));
- }catch(error){
-  // 故障时保留目录供人工分析；禁止静默删除或覆盖。
-  throw error;
- }
+ // Hold one file at a time, then confirm the source digest list without copying.
+ const after=await inventory(source);
+ if(!same(files.map(f=>f.name+':'+f.sha256),after.map(f=>f.name+':'+f.sha256)))
+  fail('ALEX_BACKUP_SOURCE_CHANGED');
+ // The manifest commits the snapshot; publish only after the source recheck.
+ const pending=join(destination,'.backup-manifest.pending');
+ await writeNew(pending,Buffer.from(JSON.stringify(manifest)+'\n'));
+ await rename(pending,join(destination,'backup-manifest.json'));
  return {snapshotId:manifest.snapshotId,files:files.length,bytes:files.reduce((a,f)=>a+f.size,0),
   destination,coverage:'top-level-json-jsonl-only',fullApplicationBackup:false,
   verified:await verifyOfflineBackup({directory:destination})};
@@ -168,7 +166,7 @@ export async function stageOfflineRestore({directory,targetDir}={}){
   bytes+=data.length;
  }
  const evidence=await inventory(target);
- if(!same(evidence.files.map(f=>f.name+':'+f.sha256),
+ if(!same(evidence.map(f=>f.name+':'+f.sha256),
   manifest.files.map(f=>f.name+':'+f.sha256)))
   fail('ALEX_RESTORE_STAGING_MISMATCH');
  return {status:'staged',snapshotId:plan.snapshotId,files:plan.files,bytes,
