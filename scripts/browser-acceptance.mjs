@@ -622,6 +622,23 @@ async function acceptance(){
   stages.push('recommended-course-restores-the-same-unfinished-session');
   // Complete the assigned lesson; deletion must immediately remove its evidence
   // and restore a start action, without reopening the deleted conversation.
+  // Capture the actual pre-completion report, then deliver it after the newer
+  // post-completion report has already updated the same learner's screen.
+  await evaluate(cdp,`(()=>{
+   const fetchNow=window.fetch;
+   window.fetch=async(path,options)=>{
+    if(path!=='/api/learning/journey')return fetchNow(path,options);
+    window.fetch=fetchNow;
+    const response=await fetchNow(path,options);
+    if(!response.ok)throw Error('R121_PRECOMPLETION_JOURNEY_FIXTURE_FAILED');
+    const previous=await response.text();
+    await new Promise(resolve=>{window.releasePrecompletionJourney=resolve;});
+    return new Response(previous,{status:response.status,headers:response.headers});
+   };
+   window.precompletionJourneyComplete=refreshLearnerJourney();
+   return true;
+  })()`);
+  await eventually(cdp,`typeof window.releasePrecompletionJourney==='function'`,'R121_PRECOMPLETION_JOURNEY_HELD');
   for(const answer of ['For here, please.','How much is it?']){
    await input(cdp,'companion-text',answer);
    await evaluate(cdp,`document.getElementById('companion-form').requestSubmit();true`);
@@ -631,6 +648,12 @@ async function acceptance(){
   await eventually(cdp,`${courseButton}.classList.contains('hidden')&&
    document.getElementById('learner-journey-status').textContent.includes('文字练习记录 2 次。')`,
    'R107_COMPLETED_GOAL_VISIBLE');
+  await evaluate(cdp,`(async()=>{window.releasePrecompletionJourney();await window.precompletionJourneyComplete;
+   delete window.releasePrecompletionJourney;delete window.precompletionJourneyComplete;return true;})()`);
+  assert.equal(await evaluate(cdp,`${courseButton}.disabled&&${courseButton}.classList.contains('hidden')&&
+   document.getElementById('learner-journey-status').textContent.includes('文字练习记录 2 次。')`),true,
+   'R121 earlier journey must not undo completed learning progress');
+  stages.push('stale-learning-journey-cannot-undo-completed-progress');
   await evaluate(cdp,`window.confirm=()=>true;true`);
   await click(cdp,'companion-delete');
   await eventually(cdp,`!${courseButton}.disabled&&${courseButton}.textContent.startsWith('开始：')&&
@@ -655,6 +678,7 @@ async function acceptance(){
   assert.equal(afterUnfinished.nextCourseSessionId,null);
   assert.ok(!afterUnfinished.sessions.some(x=>x.id===newJourney.nextCourseSessionId));
   stages.push('deleted-course-is-removed-from-progress-and-can-restart');
+
 
   stages.push('assigned-offline-lesson-launch-and-sibling-isolation');
   // Hold the real local response after the old learner's turn has finished
