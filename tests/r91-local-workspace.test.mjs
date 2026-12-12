@@ -384,3 +384,49 @@ test('R103 writes a private independent backup and recovers it without the origi
   await rm(temp,{recursive:true,force:true});
  }
 });
+
+test('R108 local check distinguishes live process and leftover writer lock after a crash',
+ {timeout:25000},async()=>{
+ const temp=await mkdtemp(join(tmpdir(),'alex-r108-'));
+ const root=join(temp,'fixture');
+ let live;
+ try{
+  await json('init',root);
+  assert.equal((await json('check',root)).launchStatus,'ready');
+  live=await boot(root);
+  const during=await json('check',root);
+  assert.equal(during.launchStatus,'lock-held');
+  assert.equal(during.operationLock.processState,'responsive');
+  assert.equal(during.stateWriterLock.processState,'responsive');
+  assert.equal(during.operationLock.pid,live.child.pid);
+  const writer=join(root,'state','.alex-writer.lock');
+  const before=await readFile(writer,'utf8');
+  const owned=JSON.parse(before);
+  assert.equal(owned.pid,during.stateWriterLock.pid);
+  // Only stop the real server child created by this disposable fixture.
+  const {stdout}=await run('ps',['-o','ppid=','-p',String(owned.pid)]);
+  assert.equal(Number(stdout.trim()),live.child.pid);
+  const stopped=once(live.child,'exit');
+  process.kill(owned.pid,'SIGKILL');
+  assert.equal((await stopped)[0],1);
+  live=null;
+  const later=await json('check',root);
+  assert.equal(later.launchStatus,'lock-review-required');
+  assert.equal(later.operationLockPresent,false);
+  assert.equal(later.stateWriterLockPresent,true);
+  assert.equal(later.stateWriterLock.processState,'not-found');
+  assert.equal(later.readOnly,true);
+  assert.doesNotMatch(JSON.stringify(later),new RegExp(owned.nonce));
+  await assert.rejects(invoke('start',root),/ALEX_INSTANCE_ALREADY_RUNNING/);
+  assert.equal(await readFile(writer,'utf8'),before);
+  const link=join(root,'.alex-local-operation.lock');
+  await symlink(join(temp,'missing'),link);
+  const unsafe=await json('check',root);
+  assert.equal(unsafe.operationLock.status,'invalid');
+  assert.equal(unsafe.launchStatus,'lock-review-required');
+  assert.equal((await lstat(link)).isSymbolicLink(),true);
+ }finally{
+  await stop(live);
+  await rm(temp,{recursive:true,force:true});
+ }
+});

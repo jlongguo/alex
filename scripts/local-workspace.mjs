@@ -7,6 +7,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {DEFAULT_STATE_FILES} from './release-preflight.mjs';
 import {createOfflineBackup,verifyOfflineBackup,stageOfflineRestore} from './offline-state-backup.mjs';
 import {acquireWriterLease} from './single-writer-lease.mjs';
+import {inspectWriterLease} from './inspect-writer-lease.mjs';
 
 const appDir=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const markerName='alex-workspace.json';
@@ -158,10 +159,22 @@ async function main(argv){
  }
  if(action==='restore-from')return recoverWorkspace(await childPath(rootArg),await childPath(second));
  const layout=await loadLayout(rootArg);
- if(action==='check')return {status:'workspace-ready',workspace:layout.root,offlineOnly:true,
-  nodeVersion:process.versions.node,buildPresent:await exists(join(appDir,'dist','index.js')),
-  operationLockPresent:await exists(join(layout.root,'.alex-local-operation.lock')),
-  stateWriterLockPresent:await exists(join(layout.state,'.alex-writer.lock'))};
+ if(action==='check'){
+  const [buildPresent,operationLock,stateWriterLock]=await Promise.all([
+   exists(join(appDir,'dist','index.js')),
+   inspectWriterLease(join(layout.root,'.alex-local-operation.lock')),
+   inspectWriterLease(join(layout.state,'.alex-writer.lock')),
+  ]);
+  const locks=[operationLock,stateWriterLock];
+  const lockNeedsReview=locks.some(lock=>lock.status!=='absent'&&lock.processState!=='responsive');
+  const launchStatus=lockNeedsReview?'lock-review-required':
+   locks.some(lock=>lock.status!=='absent')?'lock-held':buildPresent?'ready':'build-missing';
+  return {status:'workspace-ready',workspace:layout.root,offlineOnly:true,
+   nodeVersion:process.versions.node,buildPresent,
+   operationLockPresent:operationLock.status!=='absent',
+   stateWriterLockPresent:stateWriterLock.status!=='absent',
+   launchStatus,operationLock,stateWriterLock,readOnly:true};
+ }
  if(action==='start'){
   const requestedPort=second??'0';
   if(!/^\d{1,5}$/.test(requestedPort)||Number(requestedPort)>65535)fail('ALEX_LOCAL_INVALID_PORT');

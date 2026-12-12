@@ -134,6 +134,8 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         '停机后，可直接备份到工作区之外。先用 `mkdir -m 700 "$HOME/alex-saved-backups"` 创建私有父目录一次，再运行：',
         '`node scripts/local-workspace.mjs backup-to "$HOME/alex-family" "$HOME/alex-saved-backups/first"`',
         '备份不是加密文件；若离开设备，请存放到自己控制的加密位置。',
+        '无法启动时，用 `node scripts/local-workspace.mjs check "$HOME/alex-family"` 只读检查。',
+        'lock-held 表示检测到进程占用，lock-review-required 表示需要人工确认；命令不会清锁。',
         '原工作区丢失时，使用仍在的备份目录（含清单和状态文件）：',
         '`node scripts/local-workspace.mjs restore-from "$HOME/alex-saved-backups/first" "$HOME/alex-recovered"`',
         '恢复到全新目录，不覆盖其他工作区。恢复后用上面的 start 命令启动新目录。',
@@ -160,7 +162,7 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
     }
     const result = await stage('isolated-workspace', process.execPath,
       ['--test','--test-reporter=tap','tests/r91-local-workspace.test.mjs'], runDirectory, 65000);
-    if (!/^# tests 6$/m.test(result.stdout) || !/^# pass 6$/m.test(result.stdout) ||
+    if (!/^# tests 7$/m.test(result.stdout) || !/^# pass 7$/m.test(result.stdout) ||
         !/^# fail 0$/m.test(result.stdout) || !/^# skipped 0$/m.test(result.stdout) ||
         !/^# todo 0$/m.test(result.stdout)) throw Error('ACCEPTANCE_INCOMPLETE_WORKSPACE_EVIDENCE');
     let runtime;
@@ -171,7 +173,7 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         throw Error(error.code==='EEXIST'?'ACCEPTANCE_RUNTIME_OUTPUT_EXISTS':'ACCEPTANCE_RUNTIME_OUTPUT_FAILED',{cause:error});
       }
       runtime={archiveSha256:sha256(runtimeBytes),archiveBytes:runtimeBytes.length,
-        workspaceTestsPassed:6,projectDependencyInstallRequiredOnTarget:false};
+        workspaceTestsPassed:7,projectDependencyInstallRequiredOnTarget:false};
     }
     return {
       schema: 'alex.dev/offline-software-acceptance/v1',
@@ -181,8 +183,8 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         'corrupt-restore-and-path-rejection', 'offline-courses-progress-and-story-recovery',
         'restored-sibling-isolation', 'local-port-conflict-and-recovery', 'read-only-backup-discovery',
         'standalone-private-backup-export', 'standalone-backup-recovery-without-original-workspace',
-        'restored-unassigned-course-journey-totals'],
-      localWorkspaceTestsPassed: 6,
+        'restored-unassigned-course-journey-totals', 'read-only-local-crash-lock-diagnostics'],
+      localWorkspaceTestsPassed: 7,
       ...(runtime?{portableRuntime:runtime}:{}),
       runtimeEvidence: 'not-tested',
       releaseApproved: false, deploymentPerformed: false, physicalSafetyCertified: false,
