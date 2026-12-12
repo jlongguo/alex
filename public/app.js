@@ -2014,9 +2014,13 @@ async function refreshCompanionProgress(){
    companionNotice(error.message,true);
  }
 }
+let companionInfoRequest=0;
 async function refreshCompanionInfo(){
- const identity=companionActor,epoch=companionIdentityEpoch;
- const stillCurrent=()=>identity===companionActor&&epoch===companionIdentityEpoch&&!!authorizedActor;
+ const identity=companionActor,epoch=companionIdentityEpoch,request=++companionInfoRequest;
+ // A slow list from before opening a lesson must not evict the selection
+ // or render over a later refresh for the same learner.
+ const stillCurrent=()=>request===companionInfoRequest&&identity===companionActor
+  &&epoch===companionIdentityEpoch&&!!authorizedActor;
  if(!authorizedActor){
   $('companion-provider').textContent='需登录';
   $('companion-privacy').textContent='需要本地家长/儿童身份认证；演示模式不会开启私密会话。';
@@ -2065,7 +2069,6 @@ async function refreshCompanionInfo(){
    +' · 不会自动控制设备 · 浏览器语音识别可能使用厂商在线服务';
   const scopeSelector=$('companion-progress-scope');
   const oldScope=scopeSelector.value;
-  scopeSelector.replaceChildren();
   const scopes=[{value:'self',text:'当前身份'}];
   if(authorizedActor==='parent'){
    scopes.push({value:'child',text:'所有儿童（含共享账号）'});
@@ -2077,6 +2080,8 @@ async function refreshCompanionInfo(){
       scopes.push({value:'learner:'+profile.id,text:'学习者：'+profile.nickname});
    }
   }
+  if(!stillCurrent())return;
+  scopeSelector.replaceChildren();
   for(const item of scopes){
    const option=document.createElement('option');
    option.value=item.value;option.textContent=item.text;scopeSelector.append(option);
