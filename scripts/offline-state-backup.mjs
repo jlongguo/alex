@@ -113,7 +113,12 @@ async function readSnapshotFile(root,item){
   fail('ALEX_BACKUP_FILE_MISMATCH');
  return data;
 }
-async function verifiedManifest(root){
+// Canonical identity of the validated snapshot ID and entire ordered file list.
+const manifestDigest=manifest=>sha(JSON.stringify([manifest.schemaVersion,manifest.snapshotId,
+ manifest.files.map(f=>[f.name,f.size,f.sha256])]));
+export async function readVerifiedOfflineManifest({directory,expectedManifestSha256}={}){
+ if(typeof directory!=='string'||!directory)fail('ALEX_BACKUP_INVALID_PATH');
+ const root=resolve(directory);
  await ensureDirectory(root);
  const manifestPath=join(root,'backup-manifest.json');
  const manifestInfo=await lstat(manifestPath).catch(error=>{
@@ -136,12 +141,14 @@ async function verifiedManifest(root){
    catch{fail('ALEX_BACKUP_INVALID_JSON');}
   }
  }
- return manifest;
+ const manifestSha256=manifestDigest(manifest);
+ if(expectedManifestSha256!==undefined&&manifestSha256!==expectedManifestSha256)
+  fail('ALEX_BACKUP_VERSION_CHANGED');
+ return {manifest,manifestSha256};
 }
 export async function verifyOfflineBackup({directory}={}){
- if(typeof directory!=='string'||!directory)fail('ALEX_BACKUP_INVALID_PATH');
- const manifest=await verifiedManifest(resolve(directory));
- return {status:'verified',snapshotId:manifest.snapshotId,files:manifest.files.length,
+ const {manifest,manifestSha256}=await readVerifiedOfflineManifest({directory});
+ return {status:'verified',snapshotId:manifest.snapshotId,manifestSha256,files:manifest.files.length,
   bytes:manifest.files.reduce((a,f)=>a+f.size,0),readOnly:true,restored:false,
   coverage:'top-level-json-jsonl-only',fullApplicationBackup:false};
 }
@@ -166,9 +173,9 @@ export async function planOfflineRestore({directory,targetDir}={}){
   readOnly:true,restored:false,execution:'not-implemented'};
 }
 // Copy the exact verified version, not whichever manifest is present later.
-export async function stageOfflineRestore({directory,targetDir,prepareTarget}={}){
+export async function stageOfflineRestore({directory,targetDir,prepareTarget,expectedManifestSha256}={}){
  const {source,target}=restorePaths(directory,targetDir);
- const manifest=await verifiedManifest(source);
+ const {manifest,manifestSha256}=await readVerifiedOfflineManifest({directory:source,expectedManifestSha256});
  // The managed launcher reserves its workspace only after source verification.
  if(prepareTarget)await prepareTarget();
  await requireEmptyTarget(target);
@@ -182,7 +189,7 @@ export async function stageOfflineRestore({directory,targetDir,prepareTarget}={}
  if(!same(evidence.map(f=>f.name+':'+f.sha256),
   manifest.files.map(f=>f.name+':'+f.sha256)))
   fail('ALEX_RESTORE_STAGING_MISMATCH');
- return {status:'staged',snapshotId:manifest.snapshotId,files:manifest.files.length,bytes,
+ return {status:'staged',snapshotId:manifest.snapshotId,manifestSha256,files:manifest.files.length,bytes,
   target,productionRestored:false,stagingOnly:true,
   warning:'仅在全新空目录中还原，不能据此证明业务加载或全链路运行验收'};
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm,readFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,rm,readFile,readdir} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
@@ -32,6 +32,8 @@ test('R75 正式 Recovery Drill 从备份恢复 staging 并真实启动 Alex hea
   assert.equal(report.status,'verified');
   assert.equal(report.commitSha,SHA);
   assert.equal(report.backup.integrity,'verified-before-and-after');
+  assert.match(report.backup.manifestSha256,/^[0-9a-f]{64}$/);
+  assert.equal(report.staging.manifestSha256,report.backup.manifestSha256);
   assert.equal(report.staging.productionRestored,false);
   assert.equal(report.staging.audit,'staging-copy-verified');
   assert.deepEqual(report.preflight.blocked,[]);
@@ -68,6 +70,9 @@ test('R75 Recovery Drill Evidence 被篡改或跨 Commit 使用必须拒绝',{ti
   assert.throws(()=>verifyRecoveryDrillEvidence(altered),/RECOVERY_DRILL_EVIDENCE_INVALID/);
   assert.throws(()=>verifyRecoveryDrillEvidence(report,{expectedCommit:'f'.repeat(40)}),
    /RECOVERY_DRILL_COMMIT_MISMATCH/);
+  const wrongBackup=structuredClone(report);
+  wrongBackup.staging.manifestSha256='f'.repeat(64);
+  assert.throws(()=>verifyRecoveryDrillEvidence(wrongBackup),/RECOVERY_DRILL_BACKUP_BINDING_MISMATCH/);
   const digestTamper=structuredClone(report);
   digestTamper.note+=' changed';
   assert.throws(()=>verifyRecoveryDrillEvidence(digestTamper),/RECOVERY_DRILL_DIGEST_MISMATCH/);
@@ -88,5 +93,35 @@ test('R75 CLI 写出机器可读证据且 verify 绑定 commit',{timeout:30000},
   ],{cwd:root,encoding:'utf8',timeout:10000});
   assert.equal(verify.status,0,verify.stderr);
   assert.match(verify.stdout,/RECOVERY_DRILL_EVIDENCE_VERIFIED:/);
+ }finally{await f.close();}
+});
+
+
+test('R117 drill rejects a changed manifest before staging or writing a success report',async()=>{
+ const f=await fixture();
+ try{
+  const alternate=join(f.dir,'alternate'),hook=join(f.dir,'simulate-sync.mjs');
+  const reportPath=join(f.dir,'report.json');
+  await writeFile(join(f.source,'profiles.json'),JSON.stringify({version:1,profiles:[],fixture:'other'}));
+  await createOfflineBackup({sourceDir:f.source,destinationDir:alternate});
+  await writeFile(hook,`
+    import {createRequire,syncBuiltinESMExports} from 'node:module';
+    const fs=createRequire(import.meta.url)('node:fs/promises'),lstat=fs.lstat;
+    fs.lstat=async(path,...args)=>{
+     if(path===${JSON.stringify(f.stage)}){
+      await fs.rename(${JSON.stringify(f.backup)},${JSON.stringify(f.backup+'-old')});
+      await fs.rename(${JSON.stringify(alternate)},${JSON.stringify(f.backup)});
+     }
+     return lstat(path,...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const run=spawnSync(process.execPath,[
+   '--import',hook,'scripts/recovery-drill.mjs','run',f.backup,f.stage,SHA,reportPath
+  ],{cwd:root,encoding:'utf8',timeout:10000});
+  assert.equal(run.status,1,run.stdout);
+  assert.match(run.stderr,/ALEX_BACKUP_VERSION_CHANGED/);
+  assert.deepEqual(await readdir(f.stage),[]);
+  await assert.rejects(readFile(reportPath),{code:'ENOENT'});
  }finally{await f.close();}
 });

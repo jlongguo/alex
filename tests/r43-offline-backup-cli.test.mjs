@@ -160,3 +160,48 @@ test('R116 managed restore never switches to a replacement backup after verifica
   assert.equal(await readFile(join(retry,'state','state.json'),'utf8'),one);
  }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test('R117 recovery audit cannot certify a different backup swapped during verification',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'alex-r117-audit-'));
+ const audit=resolve(import.meta.dirname,'../scripts/recovery-stage-audit.mjs');
+ const cli=(...args)=>spawnSync(process.execPath,args,{encoding:'utf8',timeout:10000});
+ const picked=join(root,'picked'),alternate=join(root,'alternate'),stage=join(root,'stage');
+ const hook=join(root,'simulate-sync.mjs');
+ try{
+  for(const [dir,fixture] of [[picked,'first'],[alternate,'other']]){
+   const source=dir+'-source';
+   await mkdir(source);
+   await writeFile(join(source,'state.json'),JSON.stringify({fixture}));
+   const result=run('create',source,dir);
+   assert.equal(result.status,0,result.stderr);
+  }
+  await mkdir(stage);
+  assert.equal(run('restore-stage',alternate,stage).status,0);
+  const expected=JSON.parse(run('verify',alternate).stdout);
+  const before=cli(audit,picked,stage);
+  assert.match(before.stderr,/RECOVERY_AUDIT_DIGEST_MISMATCH/);
+  await writeFile(hook,`
+    import {createRequire,syncBuiltinESMExports} from 'node:module';
+    const fs=createRequire(import.meta.url)('node:fs/promises'),lstat=fs.lstat;
+    fs.lstat=async(path,...args)=>{
+     if(path===${JSON.stringify(stage)}){
+      await fs.rename(${JSON.stringify(picked)},${JSON.stringify(picked+'-saved')});
+      await fs.rename(${JSON.stringify(alternate)},${JSON.stringify(picked)});
+     }
+     return lstat(path,...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const result=cli('--import',hook,audit,picked,stage);
+  assert.equal(result.status,1,result.stdout);
+  assert.match(result.stderr,/RECOVERY_AUDIT_DIGEST_MISMATCH/);
+  assert.equal(result.stdout,'');
+  // Explicitly verifying against the different, now-selected backup is valid.
+  const good=cli(audit,picked,stage);
+  assert.equal(good.status,0,good.stderr);
+  const proof=JSON.parse(good.stdout);
+  assert.equal(proof.snapshotId,expected.snapshotId);
+  assert.equal(proof.manifestSha256,expected.manifestSha256);
+  assert.match(proof.manifestSha256,/^[0-9a-f]{64}$/);
+ }finally{await rm(root,{recursive:true,force:true});}
+});

@@ -138,8 +138,9 @@ export async function runRecoveryDrill({
  if(!stageStat.isDirectory()||stageStat.isSymbolicLink())
   fail('RECOVERY_DRILL_STAGE_INVALID');
 
- const staged=await stageOfflineRestore({directory:backupDir,targetDir:stageDir});
- const stageAudit=await auditIsolatedRecovery({backupDir,stageDir});
+ const expectedManifestSha256=backup.manifestSha256;
+ const staged=await stageOfflineRestore({directory:backupDir,targetDir:stageDir,expectedManifestSha256});
+ const stageAudit=await auditIsolatedRecovery({backupDir,stageDir,expectedManifestSha256});
  if(stageAudit.status!=='staging-copy-verified')
   fail('RECOVERY_DRILL_STAGE_AUDIT_INVALID');
 
@@ -163,8 +164,7 @@ export async function runRecoveryDrill({
  }
 
  const backupAfter=await verifyOfflineBackup({directory:backupDir});
- if(backupAfter.snapshotId!==backup.snapshotId||
-  backupAfter.files!==backup.files||backupAfter.bytes!==backup.bytes)
+ if(backupAfter.manifestSha256!==expectedManifestSha256)
   fail('RECOVERY_DRILL_BACKUP_CHANGED');
 
  const base={
@@ -174,6 +174,7 @@ export async function runRecoveryDrill({
   createdAt,
   backup:{
    snapshotId:backup.snapshotId,
+   manifestSha256:expectedManifestSha256,
    files:backup.files,
    bytes:backup.bytes,
    integrity:'verified-before-and-after'
@@ -184,6 +185,7 @@ export async function runRecoveryDrill({
    productionRestored:false,
    fileCount:staged.files,
    byteCount:staged.bytes,
+   manifestSha256:stageAudit.manifestSha256,
    audit:stageAudit.status
   },
   preflight:{
@@ -227,6 +229,11 @@ export function verifyRecoveryDrillEvidence(report,{expectedCommit=null}={}){
   report.releaseApproved!==false||report.physicalSafetyCertified!==false||
   !HASH.test(report.evidenceDigestSha256??''))
   fail('RECOVERY_DRILL_EVIDENCE_INVALID');
+ // Older evidence did not carry a manifest binding. New reports must
+ // supply matching, well-formed identities in both halves.
+ if((report.backup.manifestSha256!==undefined||report.staging.manifestSha256!==undefined)&&
+  (!HASH.test(report.backup.manifestSha256??'')||report.backup.manifestSha256!==report.staging.manifestSha256))
+  fail('RECOVERY_DRILL_BACKUP_BINDING_MISMATCH');
  if(expectedCommit!==null&&report.commitSha!==expectedCommit)
   fail('RECOVERY_DRILL_COMMIT_MISMATCH');
  const {evidenceDigestSha256,...base}=report;

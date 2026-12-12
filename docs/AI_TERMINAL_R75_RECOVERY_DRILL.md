@@ -47,3 +47,5 @@ physicalSafetyCertified=false
 5. 实体机器人 Physical Safety。
 
 R75 完成后，Recovery Drill 不再只是 R42/R48 的人工声明，而可由当前 Commit 的正式机器证据解除矩阵门槛。
+
+R117 起，新的演练报告会在备份与恢复副本两处记录同一份已验证清单的摘要。演练中途换成另一份备份不会生成通过报告。历史报告仍可读取，但不具备这一新增的版本绑定证据。
