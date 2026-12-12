@@ -241,6 +241,7 @@ async function initAuth(){
   $('auth-overlay').classList.add('hidden');
   if(session.mode==='local')$('actor').value=session.actor;
   launchConsole();
+  window.dispatchEvent(new Event('alex:console-ready'));
   void refreshCompanionPrivacy(true);
  }catch(err){$('connection').textContent='认证服务连接失败';notify(err.message,true);}
 }
