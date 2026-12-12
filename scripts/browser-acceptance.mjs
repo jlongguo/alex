@@ -714,6 +714,10 @@ async function acceptance(){
    window.fetch=(path,options)=>path==='/api/state'?new Promise(()=>{}):fetchNow(path,options);
    return true;
   })()`);
+  // Real user clicks occur in the foreground. Chrome may suspend animation
+  // frames in a background tab, but the click helper needs two to hit its target.
+  await otherTab.send('Page.bringToFront');
+  await eventually(otherTab,`document.visibilityState==='visible'`,'R119_SWITCH_TAB_FOREGROUND');
   await click(otherTab,'logout');
   await browserLogin(otherTab,'learner','738291',learnerCode);
   await eventually(cdp,`document.getElementById('auth-session-status')?.textContent==='独立学习者已登录'&&
