@@ -1,17 +1,24 @@
 // R46 学习旅程只读投影：复用已有会话、计划和证据账本，不复制原文。
-const profile=/^profile-[0-9a-f-]{36}$/;
 export function projectLearnerJourney({principal,sessions,plans,progress}={}){
  if(typeof principal!=='string'||!/^learner:profile-[0-9a-f-]{36}$/.test(principal)||
   !Array.isArray(sessions)||!Array.isArray(plans)||
-  !progress||!progress.byCourse||typeof progress.byCourse!=='object')
+  !progress||!progress.byCourse||typeof progress.byCourse!=='object'||Array.isArray(progress.byCourse))
   throw Error('INVALID_LEARNER_JOURNEY');
+ // The evidence ledger is already scoped to the selected learner. Plans only
+ // define goals; they neither confer completion credit nor limit the total.
+ const byCourse=new Map(Object.entries(progress.byCourse));
+ let completedTextExercises=0;
+ for(const count of byCourse.values()){
+  if(!Number.isSafeInteger(count)||count<0)throw Error('INVALID_LEARNER_JOURNEY');
+  completedTextExercises+=count;
+  if(!Number.isSafeInteger(completedTextExercises))throw Error('INVALID_LEARNER_JOURNEY');
+ }
  const id=principal.slice('learner:'.length);
  const ownPlans=plans.map(p=>{
   if(!p||p.profileId!==id||typeof p.courseId!=='string'||
    !Number.isSafeInteger(p.targetCompletions)||p.targetCompletions<1)
    throw Error('LEARNER_JOURNEY_SCOPE_MISMATCH');
-  const count=progress.byCourse[p.courseId]??0;
-  if(!Number.isSafeInteger(count)||count<0)throw Error('INVALID_LEARNER_JOURNEY');
+  const count=byCourse.get(p.courseId)??0;
   return {courseId:p.courseId,status:p.status,
    targetCompletions:p.targetCompletions,completed:count,
    remaining:Math.max(0,p.targetCompletions-count),
@@ -30,7 +37,7 @@ export function projectLearnerJourney({principal,sessions,plans,progress}={}){
   sessions:ownSessions.slice(0,16),plans:ownPlans,
   recentSessionId:ownSessions[0]?.id??null,
   nextCourseId:active[0]?.courseId??null,
-  completedTextExercises:ownPlans.reduce((n,p)=>n+p.completed,0),
+  completedTextExercises,
   textOnly:true,deviceControlAllowed:false,
   audioEvidenceVerified:false,physicalMovementVerified:false,
   readOnly:true,

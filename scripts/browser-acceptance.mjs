@@ -550,6 +550,11 @@ async function acceptance(){
    await eventually(cdp,`document.getElementById('companion-messages').textContent.includes(${JSON.stringify(next)})&&
     !document.getElementById('companion-send').disabled`,'R90_SHADOWS_TURN');
   }
+  // This learner has no assignments. Finishing the science skill must update
+  // the visible journey without clicking refresh or counting another learner.
+  await eventually(cdp,`document.getElementById('learner-journey-status').textContent.includes(
+   '文字练习记录 1 次。')`,'R104_UNASSIGNED_COURSE_JOURNEY_UPDATED');
+  stages.push('unassigned-course-visible-in-learner-journey');
   stages.push('local-skills-chooser-and-science-completion');
 
   const profiles=await (await fetch(server.base+'/api/profiles',{headers:{Cookie:parent}})).json();

@@ -125,6 +125,11 @@ test('R95 packaged local CLI keeps completed offline lessons and an unfinished s
  const persistence={ALEX_CONVERSATION_PERSIST:'1'};
  let live,clone;
  const progress=(base,cookie)=>fetch(base+'/api/companion/progress?scope=self',{headers:{Cookie:cookie}});
+ const journey=async(base,cookie)=>{
+  const response=await fetch(base+'/api/learning/journey',{headers:{Cookie:cookie}});
+  assert.equal(response.status,200);
+  return (await response.json()).report;
+ };
  const turn=(base,cookie,id,text)=>post(base,'/api/companion/turn',{id,text},cookie);
  const login=(base,code,pin)=>post(base,'/api/auth/login',{role:'learner',code,secret:pin});
  try{
@@ -182,6 +187,9 @@ test('R95 packaged local CLI keeps completed offline lessons and an unfinished s
   const before=await progress(clone.base,a.cookie);
   assert.equal(before.status,200);
   assert.deepEqual((await before.json()).progress.byCourse,{'english.a1.cafe':1,'science.light.shadows':1});
+  const childJourney=await journey(clone.base,a.cookie);
+  assert.deepEqual(childJourney.plans,[]);
+  assert.equal(childJourney.completedTextExercises,2,'自主完成的两门课程在恢复后也应计入总进度');
   const readDenied=await fetch(clone.base+'/api/companion/session?id='+encodeURIComponent(story),
    {headers:{Cookie:b.cookie}});
   assert.equal(readDenied.status,400);
@@ -203,6 +211,8 @@ test('R95 packaged local CLI keeps completed offline lessons and an unfinished s
   const isolated=await progress(clone.base,b.cookie);
   assert.equal(isolated.status,200);
   assert.deepEqual((await isolated.json()).progress.byCourse,{});
+  assert.equal((await journey(clone.base,a.cookie)).completedTextExercises,3);
+  assert.equal((await journey(clone.base,b.cookie)).completedTextExercises,0);
  }finally{
   await stop(live);await stop(clone);
   await rm(temp,{recursive:true,force:true});
