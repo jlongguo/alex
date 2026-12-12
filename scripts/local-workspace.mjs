@@ -133,16 +133,30 @@ async function launch(layout,port){
   }
  });
 }
+const overlaps=(a,b)=>a===b||a.startsWith(b+sep)||b.startsWith(a+sep);
+async function recoverWorkspace(backup,target){
+ await privateDir(backup);
+ if(overlaps(backup,target))fail('ALEX_LOCAL_OVERLAPPING_WORKSPACE');
+ // Validate the source before reserving a destination. The new workspace is
+ // not startable until the independent copy-and-verify step completes.
+ await verifyOfflineBackup({directory:backup});
+ const output=await createLayout(target);
+ const staged=await stageOfflineRestore({directory:backup,targetDir:join(output,'state')});
+ await markReady(output);
+ return {status:'restored-to-new-workspace',workspace:output,stagingOnly:true,
+  productionRestored:false,files:staged.files,snapshotId:staged.snapshotId};
+}
 async function main(argv){
  const [action,rootArg,second,third]=argv;
- const lengths={init:[2],check:[2],start:[2,3],backups:[2],backup:[3],verify:[3],restore:[4]};
+ const lengths={init:[2],check:[2],start:[2,3],backups:[2],backup:[3],verify:[3],restore:[4],'restore-from':[3]};
  if(!Object.hasOwn(lengths,action)||!lengths[action].includes(argv.length)||argv.some(v=>!v))
-  fail('Usage: local-workspace init|check|backups ROOT; start ROOT [PORT]; backup|verify ROOT NAME; restore ROOT NAME NEW_ROOT');
+  fail('Usage: local-workspace init|check|backups ROOT; start ROOT [PORT]; backup|verify ROOT NAME; restore ROOT NAME NEW_ROOT; restore-from BACKUP_DIR NEW_ROOT');
  if(action==='init'){
   const root=await createLayout(rootArg);
   await markReady(root);
   return {status:'initialized',workspace:root,offlineOnly:true,credentialsWritten:false};
  }
+ if(action==='restore-from')return recoverWorkspace(await childPath(rootArg),await childPath(second));
  const layout=await loadLayout(rootArg);
  if(action==='check')return {status:'workspace-ready',workspace:layout.root,offlineOnly:true,
   nodeVersion:process.versions.node,buildPresent:await exists(join(appDir,'dist','index.js')),
@@ -162,18 +176,9 @@ async function main(argv){
  }
  if(action==='backup')return withOperation(layout,()=>
   createOfflineBackup({sourceDir:layout.state,destinationDir:backup}));
- await privateDir(backup);
  const target=await childPath(third);
- if(target===layout.root||target.startsWith(layout.root+sep)||layout.root.startsWith(target+sep))
-  fail('ALEX_LOCAL_OVERLAPPING_WORKSPACE');
- // Check before allocating a new directory. Mark it startable only after the
- // independent staging code verifies every copied file.
- await verifyOfflineBackup({directory:backup});
- const output=await createLayout(target);
- const staged=await stageOfflineRestore({directory:backup,targetDir:join(output,'state')});
- await markReady(output);
- return {status:'restored-to-new-workspace',workspace:output,stagingOnly:true,
-  productionRestored:false,files:staged.files,snapshotId:staged.snapshotId};
+ if(overlaps(layout.root,target))fail('ALEX_LOCAL_OVERLAPPING_WORKSPACE');
+ return recoverWorkspace(backup,target);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  try{
