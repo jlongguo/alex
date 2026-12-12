@@ -164,7 +164,7 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
       runtimeBytes = await readFile(portable);
       if (runtimeBytes.length === 0 || runtimeBytes.length > maxArchive) throw Error('ACCEPTANCE_RUNTIME_ARCHIVE_SIZE');
     }
-    const expectedWorkspaceTests = 10, expectedBackupTests = 4;
+    const expectedWorkspaceTests = 11, expectedBackupTests = 4;
     async function requireAllTests(name, file, expected) {
       const result = await stage(name, process.execPath,
         ['--test','--test-reporter=tap','tests/'+file], runDirectory, 65000);
@@ -196,7 +196,8 @@ export async function acceptSoftwareMvp({commit, archive, digest, runtimeArchive
         'standalone-private-backup-export', 'standalone-backup-recovery-without-original-workspace',
         'restored-unassigned-course-journey-totals', 'read-only-local-crash-lock-diagnostics',
         'default-conversation-and-progress-are-not-backed-up', 'local-launch-preflight-without-exposing-parent-password',
-        'failed-backup-is-not-verifiable-or-restorable', 'backup-copies-one-file-at-a-time', 'launcher-crash-stops-local-server'],
+        'failed-backup-is-not-verifiable-or-restorable', 'backup-copies-one-file-at-a-time', 'launcher-crash-stops-local-server',
+        'startup-failure-releases-only-its-writer-lease'],
       localWorkspaceTestsPassed: expectedWorkspaceTests, backupCliTestsPassed: expectedBackupTests,
       ...(runtime?{portableRuntime:runtime}:{}),
       runtimeEvidence: 'not-tested',

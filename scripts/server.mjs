@@ -223,32 +223,40 @@ const store=new JsonStateStore(process.env.STATE_FILE??resolve(appDir,'.local','
 // 必须在任何状态读写及 WAL 恢复前获得独占权，避免双实例交错更新 JSON。
 const writerLease=await acquireWriterLease(process.env.ALEX_SERVER_LOCK_FILE??
  resolve(dirname(store.file),'.alex-writer.lock'));
-const saved=await store.load();
-if(saved)core.restore(saved);
-await memory.load();
-await devices.load();
-await profiles.load();
-await learnerCredentials.load();
-await learnerPrivacy.load();
-await skillGovernance.load();
-await skillPackageTrust.load();
-await skillPackages.load();
-await skillTransactions.load();
-await skillBatchTransactions.load();
-const batchRecoveryAtStartup=await skillBatchTransactions.recover('parent');
-if(batchRecoveryAtStartup.pending)
- console.warn('SKILL_BATCH_TRANSACTIONS_REQUIRE_REVIEW',batchRecoveryAtStartup.pending);
-const skillRecoveryAtStartup=await skillTransactions.recover('parent');
-if(skillRecoveryAtStartup.pending)
- console.warn('SKILL_TRANSACTIONS_REQUIRE_REVIEW',skillRecoveryAtStartup.pending);
-await learningPlans.load();
-await gateway.load();
-await workflows.load();
-await plans.load();
-await proposals.load();
-await releaseApprovals.load();
-await conversations.load();
-await store.save(core.snapshot());
+try{
+ const saved=await store.load();
+ if(saved)core.restore(saved);
+ await memory.load();
+ await devices.load();
+ await profiles.load();
+ await learnerCredentials.load();
+ await learnerPrivacy.load();
+ await skillGovernance.load();
+ await skillPackageTrust.load();
+ await skillPackages.load();
+ await skillTransactions.load();
+ await skillBatchTransactions.load();
+ const batchRecoveryAtStartup=await skillBatchTransactions.recover('parent');
+ if(batchRecoveryAtStartup.pending)
+  console.warn('SKILL_BATCH_TRANSACTIONS_REQUIRE_REVIEW',batchRecoveryAtStartup.pending);
+ const skillRecoveryAtStartup=await skillTransactions.recover('parent');
+ if(skillRecoveryAtStartup.pending)
+  console.warn('SKILL_TRANSACTIONS_REQUIRE_REVIEW',skillRecoveryAtStartup.pending);
+ await learningPlans.load();
+ await gateway.load();
+ await workflows.load();
+ await plans.load();
+ await proposals.load();
+ await releaseApprovals.load();
+ await conversations.load();
+ await store.save(core.snapshot());
+}catch(startupError){
+ // No listener or background timers have started. The failed process
+ // releases only its own lease; corruption is still fatal and never reset.
+ try{await writerLease.release();}
+ catch(releaseError){console.error('ALEX_STARTUP_LOCK_RELEASE_FAILED',releaseError.message);}
+ throw startupError;
+}
 let persistTimer=null;
 const schedulePersist=()=>{
   clearTimeout(persistTimer);

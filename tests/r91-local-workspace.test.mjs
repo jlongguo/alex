@@ -578,3 +578,45 @@ test('R113 abrupt launcher exit stops its real offline server and releases only 
   await rm(temp,{recursive:true,force:true});
  }
 });
+
+test('R114 a rejected startup leaves family data untouched and permits retry after repair',
+ {timeout:20000},async()=>{
+ const temp=await mkdtemp(join(tmpdir(),'alex-r114-startup-'));
+ const root=join(temp,'family');
+ const profilePath=join(root,'state','profiles.json');
+ let live;
+ try{
+  await json('init',root);
+  live=await boot(root);
+  const parent=await post(live.base,'/api/auth/login',{role:'parent',secret:password});
+  const created=await post(live.base,'/api/profiles',
+    {nickname:'Retry test family',ageBand:'6-8',interests:[]},parent.cookie);
+  assert.equal(created.status,200);
+  await stop(live);
+  live=undefined;
+  const saved=await readFile(profilePath,'utf8');
+  const invalid=JSON.stringify({...JSON.parse(saved),version:2});
+  await writeFile(profilePath,invalid);
+  await assert.rejects(invoke('start',root),error=>{
+   assert.equal(error.code,1);
+   assert.match(error.stderr,/Error: INVALID_PROFILE_FILE/);
+   assert.doesNotMatch(error.stdout,/Home Agent OS ready/);
+   return true;
+  });
+  assert.equal(await readFile(profilePath,'utf8'),invalid);
+  const preflight=await json('check',root);
+  assert.equal(preflight.operationLockPresent,false);
+  assert.equal(preflight.stateWriterLockPresent,false);
+  // Simulate restoring the known-good fixture, not automatic data repair.
+  await writeFile(profilePath,saved);
+  live=await boot(root);
+  const reLogin=await post(live.base,'/api/auth/login',{role:'parent',secret:password});
+  assert.equal(reLogin.status,200);
+  const response=await fetch(live.base+'/api/profiles',{headers:{Cookie:reLogin.cookie}});
+  assert.equal(response.status,200);
+  assert.ok((await response.json()).profiles.some(profile=>profile.id===created.data.profile.id));
+ }finally{
+  await stop(live);
+  await rm(temp,{recursive:true,force:true});
+ }
+});
