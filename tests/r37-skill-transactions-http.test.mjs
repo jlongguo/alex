@@ -41,6 +41,7 @@ test('R37 signed HTTP transaction is parent-only, durable and idempotent across 
   ALEX_SPEECH_STREAM_PROVIDER:'disabled',
   ALEX_SKILL_PACKAGES_FILE:join(dir,'packages.json'),ALEX_SKILL_TRUST_FILE:join(dir,'trust.json'),
   ALEX_SKILL_TRANSACTIONS_FILE:join(dir,'tx.json'),
+  ALEX_SKILL_BATCH_WAL_FILE:join(dir,'batch-wal.json'),
   ALEX_SKILL_GOVERNANCE_FILE:join(dir,'governance.json'),
   STATE_FILE:join(dir,'state.json'),AUDIT_FILE:join(dir,'audit.jsonl'),
   MEMORY_FILE:join(dir,'memory.json'),DEVICES_FILE:join(dir,'devices.json'),
