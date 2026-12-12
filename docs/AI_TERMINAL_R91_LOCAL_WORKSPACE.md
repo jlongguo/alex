@@ -71,3 +71,5 @@ npm run alex:local -- restore-from "$HOME/alex-saved-backups/first" "$HOME/alex-
 ### 启动时发现家庭状态无效
 
 如果启动报出状态文件错误，Alex 不会重置该文件或打开服务。初始化失败会尝试释放本次进程自己的写入锁。先保留原目录，从可信备份恢复到新目录后重试。若仍报告 `lock-review-required`，按上面的只读检查流程确认；不要自动清除崩溃残留的锁。
+
+在 Linux 或 macOS 的终端里，即使还没显示本机地址，也可用 Ctrl+C 正常取消启动。等待命令退出，再启动同一工作区；强制终止进程不等同于正常取消。

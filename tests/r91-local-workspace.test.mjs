@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile,spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {watch} from 'node:fs';
 import {chmod,cp,lstat,mkdir,mkdtemp,readFile,readdir,rename,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {createServer} from 'node:http';
@@ -615,6 +616,57 @@ test('R114 a rejected startup leaves family data untouched and permits retry aft
   const response=await fetch(live.base+'/api/profiles',{headers:{Cookie:reLogin.cookie}});
   assert.equal(response.status,200);
   assert.ok((await response.json()).profiles.some(profile=>profile.id===created.data.profile.id));
+ }finally{
+  await stop(live);
+  await rm(temp,{recursive:true,force:true});
+ }
+});
+
+
+test('R115 cancel during managed startup releases leases and allows an immediate restart',
+ {timeout:20000},async()=>{
+ const temp=await mkdtemp(join(tmpdir(),'alex-r115-early-stop-'));
+ const root=join(temp,'family'),state=join(root,'state');
+ let live;
+ try{
+  await json('init',root);
+  for(const signal of ['SIGINT','SIGTERM']){
+   const controller=new AbortController();
+   const watcher=watch(state,{signal:controller.signal});
+   let deadline,child;
+   try{
+    const acquired=new Promise((resolve,reject)=>{
+     deadline=setTimeout(()=>reject(Error('no startup writer marker')),4000);
+     watcher.on('error',reject);
+     watcher.on('change',(_,name)=>{
+      if(name==='.alex-writer.lock'){clearTimeout(deadline);resolve();}
+     });
+    });
+    // Separate only this synthetic launch from the test runner before
+    // signaling the group, as a terminal Ctrl+C would.
+    child=spawn(process.execPath,[entry,'start',root],{
+     cwd,env,detached:true,stdio:['ignore','pipe','pipe']});
+    child.stdout.resume();
+    child.stderr.resume();
+    const exited=once(child,'exit');
+    await Promise.race([acquired,exited.then(()=>{throw Error('launcher exited before cancellation');})]);
+    if(signal==='SIGINT')process.kill(-child.pid,signal);
+    else child.kill(signal);
+    assert.deepEqual(await exited,[0,null]);
+    await absent(join(state,'.alex-writer.lock'));
+    await absent(join(root,'.alex-local-operation.lock'));
+   }finally{
+    clearTimeout(deadline);
+    controller.abort();
+    if(child&&child.exitCode===null&&child.signalCode===null){
+     const closed=once(child,'exit');
+     child.kill('SIGKILL');
+     await closed;
+    }
+   }
+  }
+  live=await boot(root);
+  assert.equal((await post(live.base,'/api/auth/login',{role:'parent',secret:password})).status,200);
  }finally{
   await stop(live);
   await rm(temp,{recursive:true,force:true});
