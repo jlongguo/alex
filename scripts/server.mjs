@@ -1638,12 +1638,10 @@ server.on('error',async err=>{
  // 监听失败后已有后台计时器仍可能运行，仅设置退出码无法终止进程。
  process.exit(1);
 });
-server.listen(port,host,()=>{
- // PORT=0 由系统分配端口；启动日志必须反映当前实例实际监听地址。
- const address=server.address();
- console.log(`Home Agent OS ready → http://${host}:${address.port}`);
-});
+let shuttingDown=false;
 function shutdown(){
+  if(shuttingDown)return;
+  shuttingDown=true;
   voiceTurns?.eraseScope('all');
   speechPlayback?.cancelChildren();speechPlayback?.cancel('parent');
   realtimeSessions?.cancelChildren();
@@ -1666,3 +1664,15 @@ function shutdown(){
   process.exit(process.exitCode??0);
 });}
 process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);
+// Only the managed local launcher owns this server. A raw standalone server
+// keeps its existing lifecycle. Disconnect reuses the normal durable shutdown.
+if(process.env.ALEX_MANAGED_LOCAL_LAUNCHER==='1'&&typeof process.send==='function'){
+ process.once('disconnect',shutdown);
+ // It may have gone away while state was loading, before a listener existed.
+ if(!process.connected)shutdown();
+}
+if(!shuttingDown)server.listen(port,host,()=>{
+ // PORT=0 由系统分配端口；启动日志必须反映当前实例实际监听地址。
+ const address=server.address();
+ console.log(`Home Agent OS ready → http://${host}:${address.port}`);
+});
