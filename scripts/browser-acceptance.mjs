@@ -657,6 +657,25 @@ async function acceptance(){
   stages.push('deleted-course-is-removed-from-progress-and-can-restart');
 
   stages.push('assigned-offline-lesson-launch-and-sibling-isolation');
+  // Hold the real local response after the old learner's turn has finished
+  // on the server. Simulate a delayed delivery after the browser changes owner.
+  await evaluate(cdp,`(()=>{
+   const fetchNow=window.fetch;
+   window.fetch=async (path,options)=>{
+    if(path!=='/api/companion/stream')return fetchNow(path,options);
+    window.fetch=fetchNow;
+    const response=await fetchNow(path,{...options,signal:undefined});
+    const body=await response.text();
+    if(!response.ok)throw Error('R118_FIXTURE_TURN_FAILED');
+    await new Promise(resolve=>{window.releaseRevokedTextReply=resolve;});
+    return new Response(body,{status:response.status,headers:response.headers});
+   };
+   return true;
+  })()`);
+  await input(cdp,'companion-text','Old learner pending text response fixture');
+  await evaluate(cdp,`document.getElementById('companion-form').requestSubmit();true`);
+  await eventually(cdp,`typeof window.releaseRevokedTextReply==='function'`,'R118_HELD_OLD_TEXT_REPLY');
+  await input(cdp,'companion-text','Synthetic unfinished draft for the first learner');
   await parentAction(server.base,parent,'/api/learners/set-pin',{
    profileId:firstProfile.id,pin:'738291'
   });
@@ -665,7 +684,20 @@ async function acceptance(){
    document.getElementById('companion-messages').children.length===0`,'REVOKED_BROWSER_CLEARED',16000);
   assert.equal(await evaluate(cdp,`document.getElementById('learner-journey-resume').disabled`),true);
   assert.equal(await evaluate(cdp,`${courseButton}.disabled&&${courseButton}.classList.contains('hidden')`),true);
-  stages.push('pin-revocation-browser-clears-ui');
+  assert.equal(await evaluate(cdp,"document.getElementById('companion-text').value"),'',
+   'R118 revoked session must not keep an unsent text draft');
+  await browserLogin(cdp,'learner','647220',secondCode);
+  assert.equal(await evaluate(cdp,"document.getElementById('companion-text').value"),'',
+   'R118 sibling must start with an empty text composer');
+  await input(cdp,'companion-text','New learner draft remains intact');
+  await evaluate(cdp,`window.releaseRevokedTextReply();delete window.releaseRevokedTextReply;true`);
+  // Wait for two real browser animation frames, allowing the queued response
+  // and stream reader to settle before checking the active learner's UI.
+  await evaluate(cdp,`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))`);
+  assert.equal(await evaluate(cdp,"document.getElementById('companion-text').value"),'New learner draft remains intact');
+  assert.equal(await evaluate(cdp,`document.getElementById('companion-messages').children.length===0&&
+   !document.getElementById('companion-send').disabled&&document.getElementById('companion-cancel').disabled`),true);
+  stages.push('pin-revocation-browser-clears-ui','revoked-draft-and-delayed-text-reply-stay-private');
   return {status:'passed',stages,browser:'chromium-cdp',
    testsBrowserRendered:true,cloudAudioTested:false,rosRuntimeTested:false,
    syntheticSpeechRecognition:true,syntheticSpeechSynthesis:true,virtualDeviceActionsTested:true,realFamilyDataUsed:false};
